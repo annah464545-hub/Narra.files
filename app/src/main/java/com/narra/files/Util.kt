@@ -33,7 +33,7 @@ object Util {
     fun isImage(file: File): Boolean = extOf(file) in setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif")
     fun isVideo(file: File): Boolean = extOf(file) in setOf("mp4", "mkv", "webm", "avi", "mov", "3gp", "ts", "m4v")
     fun isAudio(file: File): Boolean = extOf(file) in setOf("mp3", "wav", "ogg", "flac", "m4a", "aac", "opus")
-    fun isArchive(file: File): Boolean = extOf(file) in setOf("zip", "jar", "7z", "tar", "gz", "tgz", "bz2", "xz")
+    fun isArchive(file: File): Boolean = extOf(file) in setOf("zip", "jar", "7z", "tar", "gz", "tgz", "bz2", "xz", "rar")
     fun isExtractable(file: File): Boolean = isArchive(file)
     fun isText(file: File): Boolean = extOf(file) in setOf(
         "txt", "md", "json", "xml", "html", "htm", "csv", "log", "ini", "cfg", "yaml", "yml",

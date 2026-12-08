@@ -6,7 +6,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import com.github.junrar.Archive
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
+import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
@@ -234,8 +236,83 @@ object FileOps {
             name.endsWith(".tar.bz2") -> extractTar(archive, destDir, cancel, progress, "bz2")
             name.endsWith(".tar.xz") -> extractTar(archive, destDir, cancel, progress, "xz")
             name.endsWith(".gz") -> extractSingleGz(archive, destDir, cancel, progress)
+            name.endsWith(".rar") -> extractRar(archive, destDir, cancel, progress)
             else -> false
         }
+    }
+
+    private fun extractRar(archive: File, destDir: File, cancel: AtomicBoolean, progress: (String) -> Unit): Boolean {
+        return try {
+            destDir.mkdirs()
+            Archive(archive).use { rar ->
+                var header = rar.nextFileHeader()
+                while (header != null) {
+                    if (cancel.get()) return false
+                    val entryName = header.fileNameString
+                    val outFile = safeOutFile(destDir, entryName)
+                    if (outFile != null) {
+                        if (header.isDirectory) {
+                            outFile.mkdirs()
+                        } else if (header.isEncrypted) {
+                            return false
+                        } else {
+                            progress(outFile.name)
+                            outFile.parentFile?.mkdirs()
+                            BufferedOutputStream(FileOutputStream(outFile)).use { output ->
+                                rar.extractFile(header, output)
+                            }
+                        }
+                    }
+                    header = rar.nextFileHeader()
+                }
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    fun zip7z(files: List<File>, outFile: File, cancel: AtomicBoolean, progress: (String) -> Unit): Boolean {
+        return try {
+            outFile.parentFile?.mkdirs()
+            SevenZOutputFile(outFile).use { sevenZ ->
+                for (f in files) {
+                    if (cancel.get()) return false
+                    addTo7z(sevenZ, f, f.name, cancel, progress)
+                }
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun addTo7z(sevenZ: SevenZOutputFile, file: File, entryName: String, cancel: AtomicBoolean, progress: (String) -> Unit) {
+        if (cancel.get()) return
+        if (file.isDirectory) {
+            val children = file.listFiles()
+            if (children.isNullOrEmpty()) {
+                val entry = sevenZ.createArchiveEntry(file, entryName)
+                sevenZ.putArchiveEntry(entry)
+                sevenZ.closeArchiveEntry()
+            } else {
+                children.forEach { addTo7z(sevenZ, it, entryName + "/" + it.name, cancel, progress) }
+            }
+            return
+        }
+        progress(file.name)
+        val entry = sevenZ.createArchiveEntry(file, entryName)
+        sevenZ.putArchiveEntry(entry)
+        BufferedInputStream(FileInputStream(file)).use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                if (cancel.get()) break
+                val n = input.read(buf)
+                if (n <= 0) break
+                sevenZ.write(buf, 0, n)
+            }
+        }
+        sevenZ.closeArchiveEntry()
     }
 
     private fun safeOutFile(destDir: File, entryName: String): File? {

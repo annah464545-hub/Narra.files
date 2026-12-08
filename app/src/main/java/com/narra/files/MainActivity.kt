@@ -737,27 +737,35 @@ class MainActivity : AppCompatActivity() {
         val files = selectedFiles()
         val dir = currentDir ?: return
         if (files.isEmpty()) return
-        val defaultName = if (files.size == 1) files[0].name.substringBeforeLast('.', files[0].name) + ".zip" else "archive.zip"
-        val input = EditText(this).apply { setText(defaultName) }
         AlertDialog.Builder(this)
-            .setTitle("zip圧縮")
-            .setView(input)
-            .setPositiveButton("圧縮") { _, _ ->
-                var name = input.text.toString().trim()
-                if (name.isEmpty()) name = defaultName
-                if (!name.lowercase().endsWith(".zip")) name += ".zip"
-                val zipFile = Util.uniqueName(dir, name)
-                val cancel = AtomicBoolean(false)
-                val (dialog, update) = showProgress("圧縮中") { cancel.set(true) }
-                workPool.execute {
-                    val ok = FileOps.zip(files, zipFile, cancel, update)
-                    runOnUiThread {
-                        dialog.dismiss()
-                        clearSelection()
-                        reload()
-                        toast(if (ok) "圧縮しました: ${zipFile.name}" else "圧縮に失敗しました")
+            .setTitle("圧縮形式")
+            .setItems(arrayOf("zip", "7z")) { _, which ->
+                val use7z = which == 1
+                val ext = if (use7z) ".7z" else ".zip"
+                val defaultName = if (files.size == 1) files[0].name.substringBeforeLast('.', files[0].name) + ext else "archive" + ext
+                val input = EditText(this).apply { setText(defaultName) }
+                AlertDialog.Builder(this)
+                    .setTitle(if (use7z) "7z圧縮" else "zip圧縮")
+                    .setView(input)
+                    .setPositiveButton("圧縮") { _, _ ->
+                        var name = input.text.toString().trim()
+                        if (name.isEmpty()) name = defaultName
+                        if (!name.lowercase().endsWith(ext)) name += ext
+                        val zipFile = Util.uniqueName(dir, name)
+                        val cancel = AtomicBoolean(false)
+                        val (dialog, update) = showProgress("圧縮中") { cancel.set(true) }
+                        workPool.execute {
+                            val ok = if (use7z) FileOps.zip7z(files, zipFile, cancel, update) else FileOps.zip(files, zipFile, cancel, update)
+                            runOnUiThread {
+                                dialog.dismiss()
+                                clearSelection()
+                                reload()
+                                toast(if (ok) "圧縮しました: ${zipFile.name}" else "圧縮に失敗しました")
+                            }
+                        }
                     }
-                }
+                    .setNegativeButton("キャンセル", null)
+                    .show()
             }
             .setNegativeButton("キャンセル", null)
             .show()
@@ -771,7 +779,7 @@ class MainActivity : AppCompatActivity() {
         }
         val file = files[0]
         if (!Util.isExtractable(file)) {
-            toast("この形式は解凍できません（zip / 7z / tar 系に対応）")
+            toast("この形式は解凍できません（zip / 7z / rar / tar 系に対応）")
             return
         }
         extractHere(file)
