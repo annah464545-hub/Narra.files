@@ -1,0 +1,63 @@
+package com.narra.files
+
+import android.content.Context
+import android.content.SharedPreferences
+
+class Prefs(context: Context) {
+    private val sp: SharedPreferences = context.getSharedPreferences("narra_files", Context.MODE_PRIVATE)
+
+    var showHidden: Boolean
+        get() = sp.getBoolean("showHidden", false)
+        set(v) = sp.edit().putBoolean("showHidden", v).apply()
+
+    var gridMode: Boolean
+        get() = sp.getBoolean("gridMode", false)
+        set(v) = sp.edit().putBoolean("gridMode", v).apply()
+
+    var sortMode: Int // 0=名前 1=日付(新しい順) 2=サイズ(大きい順) 3=種類
+        get() = sp.getInt("sortMode", 0)
+        set(v) = sp.edit().putInt("sortMode", v).apply()
+
+    var dirsFirst: Boolean
+        get() = sp.getBoolean("dirsFirst", true)
+        set(v) = sp.edit().putBoolean("dirsFirst", v).apply()
+
+    var confirmDelete: Boolean
+        get() = sp.getBoolean("confirmDelete", true)
+        set(v) = sp.edit().putBoolean("confirmDelete", v).apply()
+
+    var themeMode: Int // 0=システム 1=ライト 2=ダーク
+        get() = sp.getInt("themeMode", 0)
+        set(v) = sp.edit().putInt("themeMode", v).apply()
+
+    fun bookmarks(): MutableList<String> =
+        (sp.getStringSet("bookmarks", emptySet()) ?: emptySet()).toMutableList().apply { sort() }
+
+    fun addBookmark(path: String) {
+        val set = (sp.getStringSet("bookmarks", emptySet()) ?: emptySet()).toMutableSet()
+        set.add(path)
+        sp.edit().putStringSet("bookmarks", set).apply()
+    }
+
+    fun removeBookmark(path: String) {
+        val set = (sp.getStringSet("bookmarks", emptySet()) ?: emptySet()).toMutableSet()
+        set.remove(path)
+        sp.edit().putStringSet("bookmarks", set).apply()
+    }
+
+    fun isBookmarked(path: String): Boolean =
+        (sp.getStringSet("bookmarks", emptySet()) ?: emptySet()).contains(path)
+
+    fun recentFolders(): List<String> {
+        val raw = sp.getString("recent", "") ?: ""
+        return if (raw.isEmpty()) emptyList() else raw.split("\n")
+    }
+
+    fun pushRecent(path: String) {
+        val list = recentFolders().toMutableList()
+        list.remove(path)
+        list.add(0, path)
+        val trimmed = list.take(10)
+        sp.edit().putString("recent", trimmed.joinToString("\n")).apply()
+    }
+}
