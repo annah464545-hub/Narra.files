@@ -6,6 +6,11 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import org.apache.commons.compress.archivers.sevenz.SevenZFile
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
+import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -210,6 +215,126 @@ object FileOps {
                     }
                     zis.closeEntry()
                     entry = zis.nextEntry
+                }
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** 形式に応じて解凍する（zip/jar, 7z, tar, tar.gz, tar.bz2, tar.xz, gz単体） */
+    fun extract(archive: File, destDir: File, cancel: AtomicBoolean, progress: (String) -> Unit): Boolean {
+        val name = archive.name.lowercase()
+        return when {
+            name.endsWith(".zip") || name.endsWith(".jar") -> unzip(archive, destDir, cancel, progress)
+            name.endsWith(".7z") -> extract7z(archive, destDir, cancel, progress)
+            name.endsWith(".tar") -> extractTar(archive, destDir, cancel, progress, null)
+            name.endsWith(".tar.gz") || name.endsWith(".tgz") -> extractTar(archive, destDir, cancel, progress, "gz")
+            name.endsWith(".tar.bz2") -> extractTar(archive, destDir, cancel, progress, "bz2")
+            name.endsWith(".tar.xz") -> extractTar(archive, destDir, cancel, progress, "xz")
+            name.endsWith(".gz") -> extractSingleGz(archive, destDir, cancel, progress)
+            else -> false
+        }
+    }
+
+    private fun safeOutFile(destDir: File, entryName: String): File? {
+        val destCanonical = destDir.canonicalPath
+        val outFile = File(destDir, entryName)
+        val c = outFile.canonicalPath
+        return if (c == destCanonical || c.startsWith(destCanonical + File.separator)) outFile else null
+    }
+
+    private fun extract7z(archive: File, destDir: File, cancel: AtomicBoolean, progress: (String) -> Unit): Boolean {
+        return try {
+            destDir.mkdirs()
+            SevenZFile.builder().setFile(archive).get().use { sevenZ ->
+                var entry = sevenZ.nextEntry
+                while (entry != null) {
+                    if (cancel.get()) return false
+                    val outFile = safeOutFile(destDir, entry.name)
+                    if (outFile != null) {
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else {
+                            progress(outFile.name)
+                            outFile.parentFile?.mkdirs()
+                            BufferedOutputStream(FileOutputStream(outFile)).use { output ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    if (cancel.get()) break
+                                    val n = sevenZ.read(buf)
+                                    if (n <= 0) break
+                                    output.write(buf, 0, n)
+                                }
+                            }
+                        }
+                    }
+                    entry = sevenZ.nextEntry
+                }
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun extractTar(archive: File, destDir: File, cancel: AtomicBoolean, progress: (String) -> Unit, comp: String?): Boolean {
+        return try {
+            destDir.mkdirs()
+            val raw = BufferedInputStream(FileInputStream(archive))
+            val input = when (comp) {
+                "gz" -> GzipCompressorInputStream(raw)
+                "bz2" -> BZip2CompressorInputStream(raw)
+                "xz" -> XZCompressorInputStream(raw)
+                else -> raw
+            }
+            TarArchiveInputStream(input).use { tar ->
+                var entry = tar.nextEntry
+                while (entry != null) {
+                    if (cancel.get()) return false
+                    val outFile = safeOutFile(destDir, entry.name)
+                    if (outFile != null) {
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else {
+                            progress(outFile.name)
+                            outFile.parentFile?.mkdirs()
+                            BufferedOutputStream(FileOutputStream(outFile)).use { output ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    if (cancel.get()) break
+                                    val n = tar.read(buf)
+                                    if (n <= 0) break
+                                    output.write(buf, 0, n)
+                                }
+                            }
+                        }
+                    }
+                    entry = tar.nextEntry
+                }
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun extractSingleGz(archive: File, destDir: File, cancel: AtomicBoolean, progress: (String) -> Unit): Boolean {
+        return try {
+            destDir.mkdirs()
+            val outName = archive.name.removeSuffix(".gz").removeSuffix(".GZ")
+            val outFile = File(destDir, outName)
+            progress(outFile.name)
+            GzipCompressorInputStream(BufferedInputStream(FileInputStream(archive))).use { input ->
+                BufferedOutputStream(FileOutputStream(outFile)).use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        if (cancel.get()) return false
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                    }
                 }
             }
             true

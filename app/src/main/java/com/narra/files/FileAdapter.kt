@@ -45,6 +45,7 @@ class FileAdapter(
 
     class Holder(val root: View) : RecyclerView.ViewHolder(root) {
         lateinit var tile: FrameLayout
+        lateinit var icon: ImageView
         lateinit var tileText: TextView
         lateinit var thumb: ImageView
         lateinit var check: TextView
@@ -66,9 +67,12 @@ class FileAdapter(
         }
         val tileText = TextView(ctx).apply {
             setTextColor(Color.WHITE)
-            textSize = 11f
+            textSize = 9f
             gravity = Gravity.CENTER
-            setPadding(dp(2), dp(2), dp(2), dp(2))
+            setPadding(dp(1), dp(1), dp(1), dp(1))
+        }
+        val icon = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
         }
         val check = TextView(ctx).apply {
             text = "✓"
@@ -81,8 +85,11 @@ class FileAdapter(
                 setColor(0xFF2E7D5B.toInt())
             }
         }
+        tile.addView(icon, FrameLayout.LayoutParams(-1, -1))
         tile.addView(thumb, FrameLayout.LayoutParams(-1, -1))
-        tile.addView(tileText, FrameLayout.LayoutParams(-1, -1))
+        val textLp = FrameLayout.LayoutParams(-1, -2)
+        textLp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        tile.addView(tileText, textLp)
         val checkLp = FrameLayout.LayoutParams(dp(20), dp(20))
         checkLp.gravity = Gravity.BOTTOM or Gravity.END
         tile.addView(check, checkLp)
@@ -132,6 +139,7 @@ class FileAdapter(
         root.layoutParams = RecyclerView.LayoutParams(-1, -2)
         val holder = Holder(root)
         holder.tile = tile
+        holder.icon = icon
         holder.tileText = tileText
         holder.thumb = thumb
         holder.check = check
@@ -154,8 +162,10 @@ class FileAdapter(
             cornerRadius = 10f * density
             setColor(Util.tileColor(file))
         }
-        holder.tileText.text = if (file.isDirectory) "▸" else Util.tileText(file)
-        holder.tileText.textSize = if (file.isDirectory) 20f else 11f
+        holder.icon.setImageResource(iconResOf(file))
+        val pad = if (file.isDirectory) (4 * density).toInt() else (7 * density).toInt()
+        holder.icon.setPadding(pad, pad, pad, pad)
+        holder.tileText.text = if (file.isDirectory) "" else Util.tileText(file)
 
         holder.thumb.visibility = View.GONE
         holder.thumb.setImageBitmap(null)
@@ -166,6 +176,20 @@ class FileAdapter(
 
         holder.root.setOnClickListener { onClick(file) }
         holder.root.setOnLongClickListener { onLongClick(file); true }
+    }
+
+    private fun iconResOf(file: File): Int {
+        if (file.isDirectory) return R.drawable.ic_folder
+        return when {
+            Util.isImage(file) -> R.drawable.ic_image
+            Util.isVideo(file) -> R.drawable.ic_video
+            Util.isAudio(file) -> R.drawable.ic_audio
+            Util.extOf(file) == "apk" -> R.drawable.ic_apk
+            Util.isArchive(file) -> R.drawable.ic_archive
+            Util.extOf(file) == "pdf" -> R.drawable.ic_pdf
+            Util.isText(file) -> R.drawable.ic_text
+            else -> R.drawable.ic_file
+        }
     }
 
     private fun loadThumb(file: File, holder: Holder) {

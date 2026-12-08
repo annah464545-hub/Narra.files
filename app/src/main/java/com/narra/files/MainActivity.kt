@@ -186,9 +186,10 @@ class MainActivity : AppCompatActivity() {
         selBtn(selRow1, "削除") { deleteSelected() }
         selBtn(selRow1, "閉じる") { clearSelection() }
         selBtn(selRow2, "名前変更") { renameSelected() }
-        selBtn(selRow2, "zip圧縮") { zipSelected() }
+        selBtn(selRow2, "圧縮") { zipSelected() }
+        selBtn(selRow2, "解凍") { extractSelected() }
         selBtn(selRow2, "共有") { shareSelected() }
-        selBtn(selRow2, "プロパティ") { propertiesSelected() }
+        selBtn(selRow2, "詳細") { propertiesSelected() }
         selectionBar.addView(selRow1)
         selectionBar.addView(selRow2)
         root.addView(selectionBar, LinearLayout.LayoutParams(-1, -2))
@@ -541,11 +542,11 @@ class MainActivity : AppCompatActivity() {
                     }
                     .show()
             }
-            Util.extOf(file) == "zip" -> {
+            Util.isExtractable(file) -> {
                 AlertDialog.Builder(this)
                     .setTitle(file.name)
                     .setItems(arrayOf("ここに解凍する", "他のアプリで開く")) { _, which ->
-                        if (which == 0) unzipHere(file) else openWithOther(file)
+                        if (which == 0) extractHere(file) else openWithOther(file)
                     }
                     .show()
             }
@@ -762,16 +763,38 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun unzipHere(file: File) {
+    private fun extractSelected() {
+        val files = selectedFiles()
+        if (files.size != 1) {
+            toast("解凍は1件だけ選択してください")
+            return
+        }
+        val file = files[0]
+        if (!Util.isExtractable(file)) {
+            toast("この形式は解凍できません（zip / 7z / tar 系に対応）")
+            return
+        }
+        extractHere(file)
+    }
+
+    private fun extractHere(file: File) {
         val dir = currentDir ?: file.parentFile ?: return
-        val baseName = file.name.substringBeforeLast('.', file.name)
+        var baseName = file.name
+        for (suffix in listOf(".tar.gz", ".tar.bz2", ".tar.xz", ".tgz")) {
+            if (baseName.lowercase().endsWith(suffix)) {
+                baseName = baseName.dropLast(suffix.length)
+                break
+            }
+        }
+        if (baseName == file.name) baseName = file.name.substringBeforeLast('.', file.name)
         val destDir = Util.uniqueName(dir, baseName)
         val cancel = AtomicBoolean(false)
         val (dialog, update) = showProgress("解凍中") { cancel.set(true) }
         workPool.execute {
-            val ok = FileOps.unzip(file, destDir, cancel, update)
+            val ok = FileOps.extract(file, destDir, cancel, update)
             runOnUiThread {
                 dialog.dismiss()
+                clearSelection()
                 reload()
                 toast(if (ok) "解凍しました: ${destDir.name}" else "解凍に失敗しました")
             }
