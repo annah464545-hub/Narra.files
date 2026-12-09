@@ -981,6 +981,7 @@ class MainActivity : AppCompatActivity() {
                 items.add(if (prefs.isBookmarked(dir.absolutePath)) "ブックマークを外す" else "ブックマークに追加")
             }
         }
+        items.add("テキストエディタ")
         items.add("ゴミ箱")
         if (screen == Screen.TRASH) items.add("ゴミ箱を空にする")
         items.add("設定")
@@ -997,6 +998,11 @@ class MainActivity : AppCompatActivity() {
                     }
                     "ブックマークを外す" -> {
                         currentDir?.let { prefs.removeBookmark(it.absolutePath); toast("ブックマークを外しました") }
+                    }
+                    "テキストエディタ" -> {
+                        val intent = android.content.Intent(this, TextEditActivity::class.java)
+                        currentDir?.let { intent.putExtra("dir", it.absolutePath) }
+                        startActivity(intent)
                     }
                     "ゴミ箱" -> showTrash()
                     "ゴミ箱を空にする" -> {

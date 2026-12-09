@@ -99,7 +99,7 @@ class TextEditActivity : AppCompatActivity() {
         }
         scrollWrap = ScrollView(this)
         hScroll = HorizontalScrollView(this)
-        scrollWrap.addView(editor, LinearLayout.LayoutParams(-1, -2))
+        scrollWrap.addView(editor, android.widget.FrameLayout.LayoutParams(-1, -2))
         root.addView(scrollWrap, LinearLayout.LayoutParams(-1, 0, 1f))
 
         infoView = TextView(this).apply {
@@ -267,7 +267,12 @@ class TextEditActivity : AppCompatActivity() {
             setText(if (displayName == "無題.txt") "新規テキスト.txt" else displayName)
             setSelection(text.length)
         }
-        val folders = arrayOf("Downloadフォルダ", "ストレージ直下", "Documentsフォルダ")
+        val startDir = intent.getStringExtra("dir")?.let { File(it) }
+        val folders = if (startDir != null) {
+            arrayOf("現在のフォルダ（${startDir.name}）", "Downloadフォルダ", "ストレージ直下", "Documentsフォルダ")
+        } else {
+            arrayOf("Downloadフォルダ", "ストレージ直下", "Documentsフォルダ")
+        }
         var folderIndex = 0
         AlertDialog.Builder(this)
             .setTitle("名前を付けて保存")
@@ -279,10 +284,19 @@ class TextEditActivity : AppCompatActivity() {
                     Toast.makeText(this, "ファイル名を入力してください", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                val dir = when (folderIndex) {
-                    1 -> Environment.getExternalStorageDirectory()
-                    2 -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-                    else -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val dir = if (startDir != null) {
+                    when (folderIndex) {
+                        0 -> startDir
+                        2 -> Environment.getExternalStorageDirectory()
+                        3 -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+                        else -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    }
+                } else {
+                    when (folderIndex) {
+                        1 -> Environment.getExternalStorageDirectory()
+                        2 -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+                        else -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    }
                 }
                 val target = File(dir, name)
                 if (target.exists()) {
@@ -350,6 +364,7 @@ class TextEditActivity : AppCompatActivity() {
 
     private fun openDialog() {
         val dir = file?.parentFile
+            ?: intent.getStringExtra("dir")?.let { File(it) }
             ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val texts = dir.listFiles()?.filter { it.isFile && Util.isText(it) }?.sortedBy { it.name.lowercase() }
         if (texts.isNullOrEmpty()) {
@@ -461,10 +476,10 @@ class TextEditActivity : AppCompatActivity() {
         parent?.removeView(editor)
         if (wrap) {
             if (hScroll.parent != null) (hScroll.parent as? android.view.ViewGroup)?.removeView(hScroll)
-            scrollWrap.addView(editor, LinearLayout.LayoutParams(-1, -2))
+            scrollWrap.addView(editor, android.widget.FrameLayout.LayoutParams(-1, -2))
         } else {
-            hScroll.addView(editor, LinearLayout.LayoutParams(-2, -1))
-            scrollWrap.addView(hScroll, LinearLayout.LayoutParams(-1, -2))
+            hScroll.addView(editor, android.widget.FrameLayout.LayoutParams(-2, -1))
+            scrollWrap.addView(hScroll, android.widget.FrameLayout.LayoutParams(-1, -2))
         }
     }
 
