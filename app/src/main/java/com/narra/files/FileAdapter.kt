@@ -219,7 +219,9 @@ class FileAdapter(
         val size = 192
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(bmp)
-        drawable.setBounds(0, 0, size, size)
+        // 余白を残して自然な大きさで表示する（引き伸ばし防止）
+        val inset = 24
+        drawable.setBounds(inset, inset, size - inset, size - inset)
         drawable.draw(canvas)
         return bmp
     }
