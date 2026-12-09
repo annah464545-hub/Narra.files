@@ -9,7 +9,9 @@ data class TrashEntry(
     val deletedAt: Long,
     val size: Long
 ) {
-    val name: String get() = File(originalPath).name
+    val name: String
+        get() = if (originalPath.isNotEmpty()) File(originalPath).name
+        else File(trashPath).name.substringAfter("_", File(trashPath).name)
 }
 
 object Trash {
@@ -31,7 +33,26 @@ object Trash {
                 }
             }
         }
+        // 索引に無いゴミ箱ファイル（索引が失われた場合など）も拾って復元できるようにする
+        val known = out.map { it.trashPath }.toSet()
+        trashDirs().forEach { dir ->
+            dir.listFiles()?.forEach { f ->
+                if (f.absolutePath !in known) {
+                    out.add(TrashEntry(f.absolutePath, "", f.lastModified(), FileOps.sizeOf(f)))
+                }
+            }
+        }
         return out.sortedByDescending { it.deletedAt }
+    }
+
+    private fun trashDirs(): List<File> {
+        val dirs = mutableListOf(File("/storage/emulated/0/.NarraTrash"))
+        File("/storage").listFiles()?.forEach { v ->
+            if (v.isDirectory && v.name != "emulated" && v.name != "self") {
+                dirs.add(File(v, ".NarraTrash"))
+            }
+        }
+        return dirs.filter { it.isDirectory }
     }
 
     @Synchronized
@@ -61,19 +82,35 @@ object Trash {
         return ok
     }
 
-    fun restore(context: Context, entry: TrashEntry, progress: (String) -> Unit): Boolean {
+    // 復元結果: 0=失敗 1=元の場所へ復元 2=Downloadフォルダへ復元（元の場所が使えなかった場合）
+    fun restore(context: Context, entry: TrashEntry, progress: (String) -> Unit): Int {
         val src = File(entry.trashPath)
-        if (!src.exists()) return false
-        var dest = File(entry.originalPath)
-        dest.parentFile?.mkdirs()
-        if (dest.exists()) dest = Util.uniqueName(dest.parentFile ?: dest, dest.name)
-        val ok = FileOps.moveRaw(src, dest, progress)
+        if (!src.exists()) return 0
+        var result = 1
+        var dest: File? = null
+        if (entry.originalPath.isNotEmpty()) {
+            val d = File(entry.originalPath)
+            d.parentFile?.mkdirs()
+            dest = if (d.exists()) Util.uniqueName(d.parentFile ?: d, d.name) else d
+        }
+        var ok = dest != null && FileOps.moveRaw(src, dest, progress)
+        if (!ok) {
+            // 元の場所へ戻せない場合はDownloadフォルダへ復元する
+            val dl = android.os.Environment.getExternalStoragePublicDirectory(
+                android.os.Environment.DIRECTORY_DOWNLOADS
+            )
+            dl.mkdirs()
+            val fallback = Util.uniqueName(dl, entry.name)
+            ok = FileOps.moveRaw(src, fallback, progress)
+            if (ok) result = 2
+        }
         if (ok) {
             val list = entries(context).toMutableList()
             list.removeAll { it.trashPath == entry.trashPath }
-            save(context, list)
+            save(context, list.filter { it.originalPath.isNotEmpty() })
+            return result
         }
-        return ok
+        return 0
     }
 
     fun deletePermanently(context: Context, entry: TrashEntry): Boolean {

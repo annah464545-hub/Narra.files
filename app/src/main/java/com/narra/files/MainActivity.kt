@@ -940,16 +940,22 @@ class MainActivity : AppCompatActivity() {
         val entry = Trash.entries(this).firstOrNull { it.trashPath == file.absolutePath } ?: return
         AlertDialog.Builder(this)
             .setTitle(entry.name)
-            .setMessage("元の場所: ${entry.originalPath}")
+            .setMessage(if (entry.originalPath.isNotEmpty()) "元の場所: ${entry.originalPath}" else "元の場所の記録がないため、Downloadフォルダに復元します")
             .setItems(arrayOf("元の場所に復元", "完全に削除")) { _, which ->
                 if (which == 0) {
                     val (dialog, update) = showProgress("復元中")
                     workPool.execute {
-                        val ok = Trash.restore(this, entry, update)
+                        val result = Trash.restore(this, entry, update)
                         runOnUiThread {
                             dialog.dismiss()
                             reloadTrash()
-                            toast(if (ok) "復元しました" else "復元に失敗しました")
+                            toast(
+                                when (result) {
+                                    1 -> "元の場所に復元しました"
+                                    2 -> "元の場所に戻せなかったため、Downloadフォルダに復元しました"
+                                    else -> "復元に失敗しました（ファイルが見つからないか、移動できませんでした）"
+                                }
+                            )
                         }
                     }
                 } else {
