@@ -162,8 +162,11 @@ class FileAdapter(
         holder.tileText.text = ""
         holder.tileText.visibility = View.GONE
 
+        holder.icon.visibility = View.VISIBLE
         holder.thumb.visibility = View.GONE
         holder.thumb.setImageBitmap(null)
+        val thumbPad = (6 * holder.itemView.context.resources.displayMetrics.density).toInt()
+        holder.thumb.setPadding(thumbPad, thumbPad, thumbPad, thumbPad)
         holder.thumb.tag = file.absolutePath
         if (file.isFile && (Util.isImage(file) || Util.isVideo(file) || Util.extOf(file) == "apk")) {
             loadThumb(file, holder)
@@ -179,6 +182,7 @@ class FileAdapter(
         if (cached != null) {
             holder.thumb.setImageBitmap(cached)
             holder.thumb.visibility = View.VISIBLE
+            holder.icon.visibility = View.GONE
             return
         }
         thumbPool.execute {
@@ -203,6 +207,7 @@ class FileAdapter(
                     if (holder.thumb.tag == file.absolutePath) {
                         holder.thumb.setImageBitmap(bmp)
                         holder.thumb.visibility = View.VISIBLE
+                        holder.icon.visibility = View.GONE
                     }
                 }
             }
@@ -220,7 +225,7 @@ class FileAdapter(
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(bmp)
         // 余白を残して自然な大きさで表示する（引き伸ばし防止）
-        val inset = 24
+        val inset = 12
         drawable.setBounds(inset, inset, size - inset, size - inset)
         drawable.draw(canvas)
         return bmp
