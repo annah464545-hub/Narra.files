@@ -946,43 +946,58 @@ class MainActivity : AppCompatActivity() {
 
     private fun showTrashItemMenu(file: File) {
         val entry = Trash.entries(this).firstOrNull { it.trashPath == file.absolutePath } ?: return
-        AlertDialog.Builder(this)
+        // メッセージと選択肢を併用すると端末によって選択肢が出ないため、ボタンで表示する
+        val restoreLabel = if (entry.originalPath.isNotEmpty()) "元の場所に復元" else "Downloadに復元"
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+            addView(TextView(context).apply {
+                text = if (entry.originalPath.isNotEmpty()) "元の場所: ${entry.originalPath}" else "元の場所の記録がないため、Downloadフォルダに復元します"
+                textSize = 14f
+            })
+        }
+        val dialog = AlertDialog.Builder(this)
             .setTitle(entry.name)
-            .setMessage(if (entry.originalPath.isNotEmpty()) "元の場所: ${entry.originalPath}" else "元の場所の記録がないため、Downloadフォルダに復元します")
-            .setItems(arrayOf(if (entry.originalPath.isNotEmpty()) "元の場所に復元" else "Downloadに復元", "完全に削除")) { _, which ->
-                if (which == 0) {
-                    val (dialog, update) = showProgress("復元中")
-                    workPool.execute {
-                        val result = Trash.restore(this, entry, update)
-                        runOnUiThread {
-                            dialog.dismiss()
-                            reloadTrash()
-                            toast(
-                                when (result) {
-                                    1 -> "元の場所に復元しました"
-                                    2 -> "元の場所に戻せなかったため、Downloadフォルダに復元しました"
-                                    else -> "復元に失敗しました（ファイルが見つからないか、移動できませんでした）"
-                                }
-                            )
-                        }
+            .setView(layout)
+            .setPositiveButton(restoreLabel) { _, _ -> restoreTrashEntry(entry) }
+            .setNegativeButton("完全に削除") { _, _ -> confirmDeleteTrashEntry(entry) }
+            .setNeutralButton("キャンセル", null)
+            .create()
+        dialog.show()
+    }
+
+    private fun restoreTrashEntry(entry: TrashEntry) {
+        val (dialog, update) = showProgress("復元中")
+        workPool.execute {
+            val result = Trash.restore(this, entry, update)
+            runOnUiThread {
+                dialog.dismiss()
+                reloadTrash()
+                toast(
+                    when (result) {
+                        1 -> "元の場所に復元しました"
+                        2 -> "元の場所に戻せなかったため、Downloadフォルダに復元しました"
+                        else -> "復元に失敗しました（ファイルが見つからないか、移動できませんでした）"
                     }
-                } else {
-                    AlertDialog.Builder(this)
-                        .setTitle("完全に削除")
-                        .setMessage("「${entry.name}」を完全に削除しますか？この操作は取り消せません。")
-                        .setPositiveButton("削除する") { _, _ ->
-                            workPool.execute {
-                                val ok = Trash.deletePermanently(this, entry)
-                                runOnUiThread {
-                                    reloadTrash()
-                                    toast(if (ok) "削除しました" else "削除に失敗しました")
-                                }
-                            }
-                        }
-                        .setNegativeButton("キャンセル", null)
-                        .show()
+                )
+            }
+        }
+    }
+
+    private fun confirmDeleteTrashEntry(entry: TrashEntry) {
+        AlertDialog.Builder(this)
+            .setTitle("完全に削除")
+            .setMessage("「${entry.name}」を完全に削除しますか？この操作は取り消せません。")
+            .setPositiveButton("削除する") { _, _ ->
+                workPool.execute {
+                    val ok = Trash.deletePermanently(this, entry)
+                    runOnUiThread {
+                        reloadTrash()
+                        toast(if (ok) "削除しました" else "削除に失敗しました")
+                    }
                 }
             }
+            .setNegativeButton("キャンセル", null)
             .show()
     }
 
