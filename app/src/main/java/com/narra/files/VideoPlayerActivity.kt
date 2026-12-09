@@ -5,7 +5,9 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -23,6 +25,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var player: ExoPlayer? = null
     private lateinit var titleView: TextView
     private var files: List<File> = emptyList()
+    private var index = 0
     private var wasPlaying = false
     private var errorHandled = false
 
@@ -40,8 +43,9 @@ class VideoPlayerActivity : AppCompatActivity() {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val playerView = PlayerView(this).apply {
             useController = true
-            setShowNextButton(files.size > 1)
-            setShowPreviousButton(files.size > 1)
+            // 前後移動は自前のボタンで行い、勝手に次へ進まないようにする
+            setShowNextButton(false)
+            setShowPreviousButton(false)
         }
         root.addView(playerView, FrameLayout.LayoutParams(-1, -1))
         titleView = TextView(this).apply {
@@ -52,7 +56,24 @@ class VideoPlayerActivity : AppCompatActivity() {
             setBackgroundColor(0xCC000000.toInt())
             setPadding(dp(10), dp(6), dp(10), dp(6))
         }
-        root.addView(titleView, FrameLayout.LayoutParams(-1, -2).apply { gravity = Gravity.TOP })
+        val titleBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleBar.addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
+        val prevButton = Button(this).apply {
+            text = "◀ 前へ"
+            setOnClickListener { move(-1) }
+        }
+        val nextButton = Button(this).apply {
+            text = "次へ ▶"
+            setOnClickListener { move(1) }
+        }
+        if (files.size > 1) {
+            titleBar.addView(prevButton)
+            titleBar.addView(nextButton)
+        }
+        root.addView(titleBar, FrameLayout.LayoutParams(-1, -2).apply { gravity = Gravity.TOP })
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             titleView.setPadding(dp(10), bars.top + dp(6), dp(10), dp(6))
@@ -61,26 +82,26 @@ class VideoPlayerActivity : AppCompatActivity() {
             insets
         }
         // タイトルバーはコントローラと一緒に表示・非表示する
-        playerView.setControllerVisibilityListener(androidx.media3.ui.PlayerView.ControllerVisibilityListener { visibility -> titleView.visibility = visibility })
+        playerView.setControllerVisibilityListener(androidx.media3.ui.PlayerView.ControllerVisibilityListener { visibility -> titleBar.visibility = visibility })
         setContentView(root)
+        ViewerUtil.applyImmersive(this)
 
         val exo = ExoPlayer.Builder(this).build()
         player = exo
         playerView.player = exo
-        exo.setMediaItems(
-            files.map { MediaItem.fromUri(Uri.fromFile(it)) },
-            startIndex.coerceIn(0, (files.size - 1).coerceAtLeast(0)),
-            startPosition
-        )
+        index = startIndex.coerceIn(0, (files.size - 1).coerceAtLeast(0))
+        playCurrent(startPosition)
         exo.addListener(object : Player.Listener {
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                updateTitle()
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                // 終了時は勝手に次へ進まない（設定で自動送りを有効にした場合のみ進む）
+                if (playbackState == Player.STATE_ENDED && Prefs(this@VideoPlayerActivity).autoAdvance) {
+                    move(1)
+                }
             }
             override fun onPlayerError(error: PlaybackException) {
                 if (errorHandled) return
                 errorHandled = true
-                val i = exo.currentMediaItemIndex
-                val file = files.getOrNull(i)
+                val file = files.getOrNull(index)
                 val name = file?.name ?: ""
                 Toast.makeText(this@VideoPlayerActivity, "再生できませんでした: $name", Toast.LENGTH_LONG).show()
                 // 黒画面のままにせず、他のアプリで開く選択肢を出す
@@ -88,15 +109,37 @@ class VideoPlayerActivity : AppCompatActivity() {
                 finish()
             }
         })
-        exo.prepare()
         exo.playWhenReady = startPlaying
+    }
+
+    // 現在のファイルを1本だけ再生する（プレイリストにしないので自動で次へ進まない）
+    private fun playCurrent(position: Long = 0L) {
+        val exo = player ?: return
+        val file = files.getOrNull(index) ?: return
+        errorHandled = false
+        exo.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), position)
+        exo.prepare()
         updateTitle()
+    }
+
+    private fun move(delta: Int) {
+        val next = index + delta
+        if (next in files.indices) {
+            index = next
+            playCurrent()
+            player?.play()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) ViewerUtil.applyImmersive(this)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         player?.let {
-            outState.putInt("index", it.currentMediaItemIndex)
+            outState.putInt("index", index)
             outState.putLong("position", it.currentPosition)
             outState.putBoolean("playing", it.playWhenReady)
         }
@@ -105,8 +148,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     private fun updateTitle() {
-        val i = player?.currentMediaItemIndex ?: 0
-        if (i in files.indices) titleView.text = "${files[i].name}  (${i + 1}/${files.size})"
+        if (index in files.indices) titleView.text = "${files[index].name}  (${index + 1}/${files.size})"
     }
 
     override fun onStart() {

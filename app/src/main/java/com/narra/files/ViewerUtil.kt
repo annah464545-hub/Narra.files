@@ -10,6 +10,17 @@ import java.io.File
 
 object ViewerUtil {
 
+    // ビューアー表示中は通知・時計・ナビゲーションを隠す（スワイプで一時表示）
+    fun applyImmersive(activity: Activity) {
+        val window = activity.window
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = androidx.core.view.WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+            androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+    }
+
+
     // 同じフォルダ内の同種ファイルを、一覧画面の現在の並び順で返す
     fun siblingsOf(context: Context, file: File, predicate: (File) -> Boolean): List<File> {
         val parent = file.parentFile ?: return listOf(file)

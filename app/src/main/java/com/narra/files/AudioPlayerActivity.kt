@@ -29,6 +29,7 @@ class AudioPlayerActivity : AppCompatActivity() {
     private lateinit var seekBar: SeekBar
     private lateinit var playButton: Button
     private var files: List<File> = emptyList()
+    private var index = 0
     private val handler = Handler(Looper.getMainLooper())
     private var seeking = false
 
@@ -116,12 +117,19 @@ class AudioPlayerActivity : AppCompatActivity() {
         })
         root.addView(sub, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         setContentView(scroll)
+        ViewerUtil.applyImmersive(this)
 
         val exo = ExoPlayer.Builder(this).build()
         player = exo
-        exo.setMediaItems(files.map { MediaItem.fromUri(Uri.fromFile(it)) }, startIndex.coerceIn(0, (files.size - 1).coerceAtLeast(0)), startPosition)
+        index = startIndex.coerceIn(0, (files.size - 1).coerceAtLeast(0))
+        playCurrent(startPosition)
         exo.addListener(object : Player.Listener {
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { updateTitle() }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                // 終了時は勝手に次へ進まない（設定で自動送りを有効にした場合のみ進む）
+                if (playbackState == Player.STATE_ENDED) {
+                    if (Prefs(this@AudioPlayerActivity).autoAdvance) move(1) else updatePlayButton()
+                }
+            }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 updatePlayButton()
             }
@@ -130,16 +138,20 @@ class AudioPlayerActivity : AppCompatActivity() {
                 Toast.makeText(this@AudioPlayerActivity, "再生できませんでした: $name", Toast.LENGTH_LONG).show()
             }
         })
-        exo.prepare()
         exo.playWhenReady = startPlaying
-        updateTitle()
 
         playButton.setOnClickListener {
             val p = player ?: return@setOnClickListener
-            if (p.isPlaying) p.pause() else p.play()
+            if (p.isPlaying) {
+                p.pause()
+            } else {
+                // 終了状態からの再生は最初から
+                if (p.playbackState == Player.STATE_ENDED) p.seekTo(0)
+                p.play()
+            }
         }
-        prev.setOnClickListener { player?.seekToPreviousMediaItem() }
-        next.setOnClickListener { player?.seekToNextMediaItem() }
+        prev.setOnClickListener { move(-1) }
+        next.setOnClickListener { move(1) }
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {}
             override fun onStartTrackingTouch(sb: SeekBar?) { seeking = true }
@@ -163,14 +175,33 @@ class AudioPlayerActivity : AppCompatActivity() {
         if (::playButton.isInitialized) updatePlayButton()
     }
 
-    private fun currentFile(): File? {
-        val i = player?.currentMediaItemIndex ?: return null
-        return files.getOrNull(i)
+    // 現在のファイルを1本だけ再生する（プレイリストにしないので自動で次へ進まない）
+    private fun playCurrent(position: Long = 0L) {
+        val exo = player ?: return
+        val file = files.getOrNull(index) ?: return
+        exo.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)), position)
+        exo.prepare()
+        updateTitle()
     }
 
+    private fun move(delta: Int) {
+        val next = index + delta
+        if (next in files.indices) {
+            index = next
+            playCurrent()
+            player?.play()
+        }
+    }
+
+    private fun currentFile(): File? = files.getOrNull(index)
+
     private fun updateTitle() {
-        val i = player?.currentMediaItemIndex ?: 0
-        if (i in files.indices) titleView.text = "${files[i].name}\n(${i + 1}/${files.size})"
+        if (index in files.indices) titleView.text = "${files[index].name}\n(${index + 1}/${files.size})"
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) ViewerUtil.applyImmersive(this)
     }
 
     private fun format(ms: Long): String {
@@ -181,7 +212,7 @@ class AudioPlayerActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         player?.let {
-            outState.putInt("index", it.currentMediaItemIndex)
+            outState.putInt("index", index)
             outState.putLong("position", it.currentPosition)
             outState.putBoolean("playing", it.playWhenReady)
         }

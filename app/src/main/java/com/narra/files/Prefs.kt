@@ -26,6 +26,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("confirmDelete", true)
         set(v) = sp.edit().putBoolean("confirmDelete", v).apply()
 
+    // 再生終了時に自動で次のファイルへ進むか（既定は手動のみ）
+    var autoAdvance: Boolean
+        get() = sp.getBoolean("autoAdvance", false)
+        set(v) = sp.edit().putBoolean("autoAdvance", v).apply()
+
     var themeMode: Int // 0=システム 1=ライト 2=ダーク
         get() = sp.getInt("themeMode", 0)
         set(v) = sp.edit().putInt("themeMode", v).apply()
