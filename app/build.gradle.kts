@@ -11,8 +11,8 @@ android {
         applicationId = "com.narra.files"
         minSdk = 29
         targetSdk = 35
-        versionCode = 37
-        versionName = "0.6.2"
+        versionCode = 39
+        versionName = "0.7.0"
     }
 
     signingConfigs {
@@ -31,6 +31,20 @@ android {
     }
     lint {
         checkReleaseBuilds = false
+    }
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE",
+                "META-INF/LICENSE.txt",
+                "META-INF/NOTICE",
+                "META-INF/NOTICE.txt",
+                "META-INF/*.SF",
+                "META-INF/*.DSA",
+                "META-INF/*.RSA"
+            )
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -51,4 +65,11 @@ dependencies {
     implementation("com.github.junrar:junrar:8.1.2")
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
+    implementation("com.hierynomus:smbj:0.14.0")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    implementation("com.github.tony19:logback-android:3.0.0")
+    implementation("commons-net:commons-net:3.11.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
+    implementation("com.google.zxing:core:3.5.3")
 }

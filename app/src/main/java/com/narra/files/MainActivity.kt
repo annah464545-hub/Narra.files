@@ -10,7 +10,12 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
 import android.provider.Settings
+import android.graphics.Bitmap
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.text.InputType
 import android.view.Gravity
+import android.view.inputmethod.EditorInfo
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
@@ -32,6 +37,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -59,9 +66,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerPanel: LinearLayout
     private lateinit var drawerScroll: ScrollView
     private lateinit var tabBar: LinearLayout
+    private lateinit var tabScroll: HorizontalScrollView
     private val tabs = mutableListOf<String?>()
     private var activeTab: Int = 0
     private var appsFilterRender: ((String) -> Unit)? = null
+    private var remoteClient: RemoteClient? = null
+    private var remoteConn: Conn? = null
+    private var remotePath: String = ""
+    private var remoteEntries: List<RemoteEntry> = emptyList()
 
     private var screen: Screen = Screen.HOME
     private var currentDir: File? = null
@@ -149,6 +161,7 @@ class MainActivity : AppCompatActivity() {
                 "cleaner" -> showCleaner()
                 "bookmarks" -> showBookmarks()
                 "recents" -> showRecents()
+                "network", "remote" -> showNetwork()
                 else -> showHome()
             }
             "TRASH" -> showTrash()
@@ -250,7 +263,7 @@ class MainActivity : AppCompatActivity() {
         topIconBtn("sliders", "メニュー") { showMainMenu() }
         root.addView(topBar, LinearLayout.LayoutParams(-1, -2))
 
-        val tabScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        tabScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -334,6 +347,7 @@ class MainActivity : AppCompatActivity() {
         selBtn(selRow2, "圧縮") { zipSelected() }
         selBtn(selRow2, "解凍") { extractSelected() }
         selBtn(selRow2, "共有") { shareSelected() }
+        selBtn(selRow2, "送信") { sendSelectedToNearby() }
         selBtn(selRow2, "詳細") { propertiesSelected() }
         selectionBar.addView(selRow1)
         selectionBar.addView(selRow2)
@@ -479,6 +493,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderTabs() {
         tabBar.removeAllViews()
+        var activeChip: View? = null
         tabs.forEachIndexed { i, path ->
             val active = i == activeTab
             val chip = LinearLayout(this).apply {
@@ -494,19 +509,29 @@ class MainActivity : AppCompatActivity() {
                 text = if (path == null) "ホーム" else File(path).name.ifEmpty { path }
                 textSize = 13f
                 maxLines = 1
+                maxWidth = dp(140)
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 setTextColor(if (active) Color.WHITE else if (isDarkTheme()) Color.WHITE else Color.BLACK)
             })
             if (tabs.size > 1) {
                 chip.addView(TextView(this).apply {
                     text = "×"
-                    textSize = 15f
-                    setPadding(dp(6), 0, dp(4), 0)
+                    textSize = 16f
+                    gravity = Gravity.CENTER
+                    minWidth = dp(36)
+                    setPadding(dp(8), dp(6), dp(8), dp(6))
                     setTextColor(if (active) Color.WHITE else if (isDarkTheme()) Color.WHITE else Color.BLACK)
                     setOnClickListener { closeTab(i) }
                 })
             }
             chip.setOnClickListener { switchTab(i) }
+            if (active) activeChip = chip
             tabBar.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
+        }
+        // アクティブなタブが画面外に隠れないよう、タブバーをそこまでスクロールする
+        val target = activeChip
+        if (target != null) {
+            tabScroll.post { tabScroll.smoothScrollTo(target.left - dp(12), 0) }
         }
         val addBtn = TextView(this).apply {
             text = "＋"
@@ -521,6 +546,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchTab(index: Int) {
         if (index !in tabs.indices) return
+        // すでにそのタブのフォルダ／ホームを表示しているなら読み直さない
+        if (index == activeTab && (screen == Screen.BROWSE || screen == Screen.HOME)) return
         activeTab = index
         persistTabs()
         renderTabs()
@@ -540,11 +567,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun closeTab(index: Int) {
         if (tabs.size <= 1 || index !in tabs.indices) return
+        val wasActive = index == activeTab
         tabs.removeAt(index)
+        // 閉じたタブより後ろのタブは番号が1つずれるので、アクティブも合わせてずらす
+        if (index < activeTab) activeTab--
         if (activeTab >= tabs.size) activeTab = tabs.size - 1
         persistTabs()
         renderTabs()
-        if (index == activeTab || index < activeTab) {
+        // アクティブなタブを閉じたときだけ、残ったアクティブタブの表示に切り替える
+        if (wasActive) {
             val path = tabs[activeTab]
             val dir = path?.let { File(it) }
             if (dir != null && dir.isDirectory) openDir(dir) else showHome()
@@ -726,7 +757,15 @@ class MainActivity : AppCompatActivity() {
                         lineTo(88f * u, 40f * u); lineTo(88f * u, 78f * u); lineTo(12f * u, 78f * u); close()
                     }, fill)
                 }
-                "sliders" -> {
+                "network" -> {
+                canvas.drawLine(50f * u, 28f * u, 24f * u, 72f * u, stroke)
+                canvas.drawLine(50f * u, 28f * u, 76f * u, 72f * u, stroke)
+                canvas.drawLine(24f * u, 72f * u, 76f * u, 72f * u, stroke)
+                canvas.drawCircle(50f * u, 24f * u, 12f * u, fill)
+                canvas.drawCircle(22f * u, 76f * u, 12f * u, fill)
+                canvas.drawCircle(78f * u, 76f * u, 12f * u, fill)
+            }
+            "sliders" -> {
                     canvas.drawLine(16f * u, 30f * u, 84f * u, 30f * u, stroke)
                     canvas.drawLine(16f * u, 50f * u, 84f * u, 50f * u, stroke)
                     canvas.drawLine(16f * u, 70f * u, 84f * u, 70f * u, stroke)
@@ -900,9 +939,10 @@ class MainActivity : AppCompatActivity() {
             Triple("clock", "最近のファイル") { showRecents() },
             Triple("search", "検索") { showGlobalSearchDialog() },
             Triple("pie", "領域分析") { showAnalyzer() },
+            Triple("network", "ネットワーク") { showNetwork() },
             Triple("sliders", "すべてのツール") { showAllTools() }
         )
-        val toolColors = listOf(0xFFB08968, 0xFF5B8DEF, 0xFF42A5F5, 0xFF78909C, 0xFF5B8DEF, 0xFFF5A623, 0xFF26A69A, 0xFF3E8FE0, 0xFF66BB6A, 0xFF90A4AE)
+        val toolColors = listOf(0xFFB08968, 0xFF5B8DEF, 0xFF42A5F5, 0xFF78909C, 0xFF5B8DEF, 0xFFF5A623, 0xFF26A69A, 0xFF3E8FE0, 0xFF66BB6A, 0xFF42A5F5, 0xFF90A4AE)
         tools.chunked(5).forEachIndexed { rowIdx, rowTools ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             rowTools.forEachIndexed { colIdx, (glyph, label, action) ->
@@ -1070,6 +1110,7 @@ class MainActivity : AppCompatActivity() {
         drawerItem("領域分析ツール", "pie", 0xFF66BB6A.toInt()) { showAnalyzer() }
         drawerItem("テキストエディタ", "pencil", 0xFF42A5F5.toInt()) { openTextEditorFromMenu() }
         drawerItem("ゴミ箱", "trash", 0xFF78909C.toInt()) { showTrash() }
+        drawerItem("ネットワーク", "network", 0xFF42A5F5.toInt()) { showNetwork() }
         drawerSection("その他")
         drawerItem("設定", "sliders", 0xFF90A4AE.toInt()) { showSettings() }
     }
@@ -1298,13 +1339,7 @@ class MainActivity : AppCompatActivity() {
             toast("アプリ一覧の読み込みが終わってから検索してください")
             return
         }
-        val input = EditText(this).apply { hint = "アプリ名またはパッケージ名" }
-        AlertDialog.Builder(this)
-            .setTitle("アプリを検索")
-            .setView(input)
-            .setPositiveButton("検索") { _, _ -> render(input.text.toString().trim()) }
-            .setNegativeButton("キャンセル", null)
-            .show()
+        searchDialog("アプリを検索", "アプリ名またはパッケージ名") { q -> render(q) }
     }
 
     private fun showAppMenu(app: android.content.pm.ApplicationInfo, label: String, version: String) {
@@ -2024,22 +2059,38 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- 検索 ----------
 
+    private fun searchDialog(title: String, hint: String, action: (String) -> Unit) {
+        val input = EditText(this).apply {
+            this.hint = hint
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(input)
+            .setPositiveButton("検索") { _, _ -> action(input.text.toString().trim()) }
+            .setNegativeButton("キャンセル", null)
+            .create()
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                dialog.dismiss()
+                action(input.text.toString().trim())
+                true
+            } else false
+        }
+        dialog.show()
+    }
+
     private fun showGlobalSearchDialog() {
         if (!hasStorageAccess()) {
             toastLong("先にファイルへのアクセス許可が必要です")
             requestStorageAccess()
             return
         }
-        val input = EditText(this).apply { hint = "ファイル名の一部" }
-        AlertDialog.Builder(this)
-            .setTitle("すべてのストレージを検索")
-            .setView(input)
-            .setPositiveButton("検索") { _, _ ->
-                val q = input.text.toString().trim()
-                if (q.isNotEmpty()) runGlobalSearch(q)
-            }
-            .setNegativeButton("キャンセル", null)
-            .show()
+        searchDialog("すべてのストレージを検索", "ファイル名の一部") { q ->
+            if (q.isNotEmpty()) runGlobalSearch(q)
+        }
     }
 
     private fun runGlobalSearch(query: String) {
@@ -2112,16 +2163,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSearchDialog() {
         val dir = currentDir ?: return
-        val input = EditText(this).apply { hint = "ファイル名の一部" }
-        AlertDialog.Builder(this)
-            .setTitle("「${dir.name}」の中を検索")
-            .setView(input)
-            .setPositiveButton("検索") { _, _ ->
-                val q = input.text.toString().trim()
-                if (q.isNotEmpty()) runSearch(dir, q)
-            }
-            .setNegativeButton("キャンセル", null)
-            .show()
+        searchDialog("「${dir.name}」の中を検索", "ファイル名の一部") { q ->
+            if (q.isNotEmpty()) runSearch(dir, q)
+        }
     }
 
     private fun runSearch(root: File, query: String) {
@@ -2263,6 +2307,7 @@ class MainActivity : AppCompatActivity() {
             "最近のファイル" to { showRecents() },
             "ダウンロード" to { openDir(File(Environment.getExternalStorageDirectory(), "Download")) },
             "ゴミ箱" to { showTrash() },
+            "ネットワーク" to { showNetwork() },
             "設定" to { showSettings() }
         )
         AlertDialog.Builder(this)
@@ -2436,6 +2481,668 @@ class MainActivity : AppCompatActivity() {
     // ---------- 戻る ----------
 
     @Deprecated("Deprecated in Java")
+    // ---------- ネットワーク ----------
+
+    private fun showNetwork() {
+        panelKind = "network"
+        showPanel("ネットワーク")
+        renderNetwork()
+    }
+
+    private fun panelSectionTitle(text: String) {
+        panelContent.addView(TextView(this).apply {
+            this.text = text
+            textSize = 15f
+            setPadding(0, dp(14), 0, dp(6))
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        })
+    }
+
+    private fun renderNetwork() {
+        panelContent.removeAllViews()
+
+        panelSectionTitle("ファイル送信・受信サーバー")
+        panelContent.addView(TextView(this).apply {
+            text = "この端末でサーバーを起動すると、同じWi-Fiの端末（Fire TVやPCなど）からブラウザでファイルを送受信できます。受信したファイルは Download/NarraShare に保存されます。"
+            textSize = 13f
+        })
+        if (FileServerService.running) {
+            panelContent.addView(TextView(this).apply {
+                text = "稼働中： ${FileServerService.url}\nPIN： ${FileServerService.pin}"
+                textSize = 15f
+                setPadding(0, dp(8), 0, dp(4))
+            })
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(Button(this).apply {
+                text = "QRコードを表示"
+                setOnClickListener { showServerQr() }
+            })
+            row.addView(Button(this).apply {
+                text = "サーバーを停止"
+                setOnClickListener {
+                    startService(Intent(this@MainActivity, FileServerService::class.java).setAction("STOP"))
+                    toast("サーバーを停止しました")
+                    panelContent.postDelayed({ if (panelKind == "network") renderNetwork() }, 400)
+                }
+            })
+            panelContent.addView(row)
+        } else {
+            panelContent.addView(Button(this).apply {
+                text = "サーバーを起動"
+                setOnClickListener {
+                    if (!hasStorageAccess()) {
+                        toastLong("先にファイルへのアクセス許可が必要です")
+                        requestStorageAccess()
+                        return@setOnClickListener
+                    }
+                    if (Build.VERSION.SDK_INT >= 33 &&
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2001)
+                    }
+                    val intent = Intent(this@MainActivity, FileServerService::class.java)
+                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+                    panelContent.postDelayed({ if (panelKind == "network") renderNetwork() }, 600)
+                }
+            })
+        }
+        panelContent.addView(Button(this).apply {
+            text = "ファイルを選んで近くの端末へ送信"
+            setOnClickListener {
+                val start = tabs.getOrNull(activeTab)?.let { File(it) }?.takeIf { it.isDirectory }
+                    ?: File(Environment.getExternalStorageDirectory(), "Download")
+                pickLocalFile(start) { file -> discoverAndSend(listOf(file)) }
+            }
+        })
+
+        panelSectionTitle("接続先（SMB / FTP / WebDAV）")
+        val conns = ConnStore.load(this)
+        if (conns.isEmpty()) {
+            panelContent.addView(TextView(this).apply {
+                text = "接続先がまだありません。下のボタンから追加してください。クラウドストレージはWebDAV対応サービス（Nextcloudなど）に接続できます。"
+                textSize = 13f
+            })
+        }
+        conns.forEach { conn ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+                background = selectableBg()
+                isClickable = true
+                setOnClickListener { connectRemote(conn) }
+                setOnLongClickListener {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle(conn.name)
+                        .setItems(arrayOf("編集", "削除")) { _, which ->
+                            when (which) {
+                                0 -> editConnection(conn)
+                                1 -> {
+                                    val list = ConnStore.load(this@MainActivity)
+                                    list.removeAll { it.id == conn.id }
+                                    ConnStore.save(this@MainActivity, list)
+                                    renderNetwork()
+                                }
+                            }
+                        }
+                        .show()
+                    true
+                }
+            }
+            val iconBg = FrameLayout(this).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(0xFF42A5F5.toInt())
+                }
+                addView(PictoView(context, "network"), FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
+            }
+            row.addView(iconBg, LinearLayout.LayoutParams(dp(44), dp(44)))
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), 0, 0, 0)
+            }
+            texts.addView(TextView(this).apply { text = conn.name; textSize = 15f; maxLines = 1 })
+            texts.addView(TextView(this).apply {
+                text = "${conn.typeLabel()}  ·  ${conn.host}${if (conn.path.isNotEmpty()) "  ·  ${conn.path}" else ""}"
+                textSize = 12f
+                maxLines = 1
+            })
+            row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+            panelContent.addView(row)
+        }
+        panelContent.addView(Button(this).apply {
+            text = "接続を追加"
+            setOnClickListener { editConnection(null) }
+        })
+    }
+
+    private fun showServerQr() {
+        val url = FileServerService.url + "?pin=" + FileServerService.pin
+        val bitmap = try {
+            val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(url, com.google.zxing.BarcodeFormat.QR_CODE, 512, 512)
+            val bmp = Bitmap.createBitmap(512, 512, Bitmap.Config.RGB_565)
+            for (x in 0 until 512) for (y in 0 until 512) {
+                bmp.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
+            }
+            bmp
+        } catch (e: Exception) { null }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        if (bitmap != null) {
+            layout.addView(ImageView(this).apply {
+                setImageBitmap(bitmap)
+                layoutParams = LinearLayout.LayoutParams(dp(240), dp(240))
+            })
+        }
+        layout.addView(TextView(this).apply {
+            text = "${FileServerService.url}\nPIN： ${FileServerService.pin}"
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, 0)
+        })
+        AlertDialog.Builder(this)
+            .setTitle("ブラウザで開く")
+            .setView(layout)
+            .setPositiveButton("閉じる", null)
+            .show()
+    }
+
+    private fun editConnection(existing: Conn?) {
+        val types = arrayOf("SMB（Windows共有・NAS）", "FTP", "WebDAV（クラウド・NAS）")
+        val typeKeys = arrayOf("smb", "ftp", "dav")
+        var typeIndex = existing?.let { typeKeys.indexOf(it.type).coerceAtLeast(0) } ?: 0
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        fun field(label: String, value: String, hint: String = "", password: Boolean = false): EditText {
+            layout.addView(TextView(this).apply { text = label; textSize = 13f; setPadding(0, dp(8), 0, 0) })
+            val et = EditText(this).apply {
+                setText(value)
+                this.hint = hint
+                isSingleLine = true
+                if (password) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            layout.addView(et)
+            return et
+        }
+        val typeLabel = TextView(this).apply { text = "種類： ${types[typeIndex]}"; textSize = 14f }
+        layout.addView(typeLabel)
+        layout.addView(Button(this).apply {
+            text = "種類を変更"
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("接続の種類")
+                    .setItems(types) { _, which ->
+                        typeIndex = which
+                        typeLabel.text = "種類： ${types[typeIndex]}"
+                    }
+                    .show()
+            }
+        })
+        val nameEt = field("名前", existing?.name ?: "", "例: 自宅NAS")
+        val hostEt = field("ホスト名 / IPアドレス", existing?.host ?: "", "例: 192.168.1.10")
+        val portEt = field("ポート（空欄で標準）", existing?.port?.takeIf { it > 0 }?.toString() ?: "", "SMB:445 FTP:21 WebDAV:80/443")
+        val userEt = field("ユーザー名（空欄でゲスト/匿名）", existing?.user ?: "")
+        val passEt = field("パスワード", existing?.pass ?: "", password = true)
+        val pathEt = field("共有名 / パス", existing?.path ?: "", "SMBは共有フォルダ名、WebDAVは /dav/files/ のようなパス")
+        val tlsCheck = CheckBox(this).apply {
+            text = "HTTPSを使う（WebDAV）"
+            isChecked = existing?.useTls ?: false
+        }
+        layout.addView(tlsCheck)
+
+        AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "接続を追加" else "接続を編集")
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setPositiveButton("保存") { _, _ ->
+                val host = hostEt.text.toString().trim()
+                if (host.isEmpty()) {
+                    toast("ホスト名を入力してください")
+                    return@setPositiveButton
+                }
+                val conn = Conn(
+                    id = existing?.id ?: System.currentTimeMillis(),
+                    type = typeKeys[typeIndex],
+                    name = nameEt.text.toString().trim().ifEmpty { host },
+                    host = host,
+                    port = portEt.text.toString().trim().toIntOrNull() ?: 0,
+                    user = userEt.text.toString().trim(),
+                    pass = passEt.text.toString(),
+                    path = pathEt.text.toString().trim().trim('/'),
+                    useTls = tlsCheck.isChecked
+                )
+                val list = ConnStore.load(this)
+                list.removeAll { it.id == conn.id }
+                list.add(conn)
+                ConnStore.save(this, list)
+                renderNetwork()
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun connectRemote(conn: Conn) {
+        val (dialog, update) = showProgress("${conn.name} に接続中")
+        workPool.execute {
+            try {
+                update("接続しています…")
+                val client = createRemoteClient(conn)
+                val entries = client.list("")
+                runOnUiThread {
+                    dialog.dismiss()
+                    remoteClient = client
+                    remoteConn = conn
+                    remotePath = ""
+                    remoteEntries = entries
+                    panelKind = "remote"
+                    showPanel(conn.name)
+                    renderRemote()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    dialog.dismiss()
+                    toastLong("接続に失敗しました： ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    private fun closeRemote() {
+        val client = remoteClient
+        remoteClient = null
+        remoteConn = null
+        remotePath = ""
+        remoteEntries = emptyList()
+        if (client != null) workPool.execute { try { client.close() } catch (e: Exception) { } }
+    }
+
+    private fun loadRemote() {
+        val client = remoteClient ?: return
+        val path = remotePath
+        val (dialog, update) = showProgress("読み込み中")
+        workPool.execute {
+            try {
+                update("一覧を取得しています…")
+                val entries = client.list(path)
+                runOnUiThread {
+                    dialog.dismiss()
+                    if (panelKind == "remote") {
+                        remoteEntries = entries
+                        renderRemote()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    dialog.dismiss()
+                    toastLong("取得に失敗しました： ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    private fun renderRemote() {
+        panelContent.removeAllViews()
+        panelContent.addView(TextView(this).apply {
+            text = "/$remotePath"
+            textSize = 13f
+            setPadding(0, dp(4), 0, dp(6))
+        })
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        btnRow.addView(Button(this).apply {
+            text = "アップロード"
+            setOnClickListener { uploadToRemote() }
+        })
+        btnRow.addView(Button(this).apply {
+            text = "新規フォルダ"
+            setOnClickListener { remoteMkdir() }
+        })
+        btnRow.addView(Button(this).apply {
+            text = "更新"
+            setOnClickListener { loadRemote() }
+        })
+        panelContent.addView(btnRow)
+
+        if (remoteEntries.isEmpty()) {
+            panelContent.addView(TextView(this).apply {
+                text = "（空のフォルダです）"
+                textSize = 13f
+                setPadding(0, dp(10), 0, 0)
+            })
+        }
+        remoteEntries.forEach { entry ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(7), dp(4), dp(7))
+                background = selectableBg()
+                isClickable = true
+                setOnClickListener {
+                    if (entry.isDir) {
+                        remotePath = entry.path
+                        loadRemote()
+                    } else {
+                        remoteEntryMenu(entry)
+                    }
+                }
+                setOnLongClickListener { remoteEntryMenu(entry); true }
+            }
+            val iconBg = FrameLayout(this).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(if (entry.isDir) 0xFF3E8FE0.toInt() else 0xFF90A4AE.toInt())
+                }
+                addView(PictoView(context, if (entry.isDir) "folder" else "doc"), FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
+            }
+            row.addView(iconBg, LinearLayout.LayoutParams(dp(44), dp(44)))
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), 0, 0, 0)
+            }
+            texts.addView(TextView(this).apply { text = entry.name; textSize = 15f; maxLines = 1 })
+            if (!entry.isDir) {
+                texts.addView(TextView(this).apply {
+                    text = Util.formatSize(entry.size)
+                    textSize = 12f
+                    maxLines = 1
+                })
+            }
+            row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+            panelContent.addView(row)
+        }
+    }
+
+    private fun remoteEntryMenu(entry: RemoteEntry) {
+        val items = if (entry.isDir) arrayOf("開く", "名前変更", "削除") else arrayOf("ダウンロード", "名前変更", "削除")
+        AlertDialog.Builder(this)
+            .setTitle(entry.name)
+            .setItems(items) { _, which ->
+                when {
+                    entry.isDir && which == 0 -> { remotePath = entry.path; loadRemote() }
+                    !entry.isDir && which == 0 -> downloadRemote(entry)
+                    which == 1 -> remoteRename(entry)
+                    which == 2 -> remoteDelete(entry)
+                }
+            }
+            .show()
+    }
+
+    private fun downloadRemote(entry: RemoteEntry) {
+        val client = remoteClient ?: return
+        val destDir = tabs.getOrNull(activeTab)?.let { File(it) }?.takeIf { it.isDirectory }
+            ?: File(Environment.getExternalStorageDirectory(), "Download")
+        val dest = Util.uniqueName(destDir, entry.name)
+        val (dialog, update) = showProgress("ダウンロード中")
+        workPool.execute {
+            try {
+                val ok = client.download(entry.path, dest, entry.size) { done, total ->
+                    update("${entry.name}  ${Util.formatSize(done)}${if (total > 0) " / " + Util.formatSize(total) else ""}")
+                }
+                runOnUiThread {
+                    dialog.dismiss()
+                    if (ok) {
+                        toastLong("${destDir.name} に保存しました： ${dest.name}")
+                        prefs.pushRecentFile(dest.absolutePath)
+                    } else {
+                        dest.delete()
+                        toastLong("ダウンロードに失敗しました")
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    dialog.dismiss()
+                    dest.delete()
+                    toastLong("ダウンロードに失敗しました： ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    private fun uploadToRemote() {
+        val client = remoteClient ?: return
+        val start = tabs.getOrNull(activeTab)?.let { File(it) }?.takeIf { it.isDirectory }
+            ?: File(Environment.getExternalStorageDirectory(), "Download")
+        pickLocalFile(start) { file ->
+            val remoteDest = joinRemote(remotePath, file.name)
+            val (dialog, update) = showProgress("アップロード中")
+            workPool.execute {
+                try {
+                    val ok = client.upload(file, remoteDest) { done, total ->
+                        update("${file.name}  ${Util.formatSize(done)} / ${Util.formatSize(total)}")
+                    }
+                    runOnUiThread {
+                        dialog.dismiss()
+                        if (ok) {
+                            toast("アップロードしました： ${file.name}")
+                            loadRemote()
+                        } else toastLong("アップロードに失敗しました")
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        dialog.dismiss()
+                        toastLong("アップロードに失敗しました： ${e.message ?: e.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun remoteMkdir() {
+        val client = remoteClient ?: return
+        val input = EditText(this).apply { hint = "フォルダ名"; isSingleLine = true }
+        AlertDialog.Builder(this)
+            .setTitle("新規フォルダ")
+            .setView(input)
+            .setPositiveButton("作成") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isEmpty()) return@setPositiveButton
+                workPool.execute {
+                    val ok = try { client.mkdir(joinRemote(remotePath, name)) } catch (e: Exception) { false }
+                    runOnUiThread {
+                        if (ok) loadRemote() else toastLong("フォルダの作成に失敗しました")
+                    }
+                }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun remoteRename(entry: RemoteEntry) {
+        val client = remoteClient ?: return
+        val input = EditText(this).apply { setText(entry.name); isSingleLine = true }
+        AlertDialog.Builder(this)
+            .setTitle("名前変更")
+            .setView(input)
+            .setPositiveButton("変更") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isEmpty() || name == entry.name) return@setPositiveButton
+                workPool.execute {
+                    val ok = try {
+                        client.rename(entry.path, joinRemote(parentRemote(entry.path), name))
+                    } catch (e: Exception) { false }
+                    runOnUiThread {
+                        if (ok) loadRemote() else toastLong("名前変更に失敗しました")
+                    }
+                }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun remoteDelete(entry: RemoteEntry) {
+        val client = remoteClient ?: return
+        AlertDialog.Builder(this)
+            .setTitle("削除しますか？")
+            .setMessage("「${entry.name}」を接続先から削除します。元に戻せません。")
+            .setPositiveButton("削除") { _, _ ->
+                workPool.execute {
+                    val ok = try { client.delete(entry.path, entry.isDir) } catch (e: Exception) { false }
+                    runOnUiThread {
+                        if (ok) loadRemote() else toastLong("削除に失敗しました")
+                    }
+                }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun pickLocalFile(dir: File, onPick: (File) -> Unit) {
+        val children = (dir.listFiles()?.toList() ?: emptyList())
+            .filter { prefs.showHidden || !it.name.startsWith(".") }
+            .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+        val labels = mutableListOf<String>()
+        if (dir.parentFile != null) labels.add("⬆ 上のフォルダ")
+        children.forEach { labels.add(if (it.isDirectory) "📁 ${it.name}" else it.name) }
+        AlertDialog.Builder(this)
+            .setTitle(dir.name.ifEmpty { dir.absolutePath })
+            .setItems(labels.toTypedArray()) { _, which ->
+                var idx = which
+                if (dir.parentFile != null) {
+                    if (which == 0) {
+                        pickLocalFile(dir.parentFile!!, onPick)
+                        return@setItems
+                    }
+                    idx = which - 1
+                }
+                val picked = children[idx]
+                if (picked.isDirectory) pickLocalFile(picked, onPick) else onPick(picked)
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun sendSelectedToNearby() {
+        val files = selectedFiles().filter { it.isFile }
+        if (files.isEmpty()) {
+            toast("ファイルを選択してください（フォルダは送信できません）")
+            return
+        }
+        discoverAndSend(files)
+    }
+
+    private fun discoverAndSend(files: List<File>) {
+        val nsd = getSystemService(NsdManager::class.java)
+        val found = mutableListOf<NsdServiceInfo>()
+        val labels = mutableListOf<String>()
+        val listView = android.widget.ListView(this)
+        val adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
+        listView.adapter = adapter
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+        }
+        layout.addView(TextView(this).apply {
+            text = "送信先で Narra Files のサーバーを起動しておいてください。見つかった端末をタップすると送信します。"
+            textSize = 13f
+        })
+        layout.addView(listView)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("近くの端末へ送信")
+            .setView(layout)
+            .setNegativeButton("キャンセル", null)
+            .create()
+        val discoveryListener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(type: String) { }
+            override fun onDiscoveryStopped(type: String) { }
+            override fun onServiceFound(service: NsdServiceInfo) {
+                nsd.resolveService(service, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(si: NsdServiceInfo, code: Int) { }
+                    override fun onServiceResolved(si: NsdServiceInfo) {
+                        runOnUiThread {
+                            if (found.none { it.serviceName == si.serviceName }) {
+                                found.add(si)
+                                labels.add("${si.serviceName}  (${si.host?.hostAddress ?: ""})")
+                                adapter.notifyDataSetChanged()
+                            }
+                        }
+                    }
+                })
+            }
+            override fun onServiceLost(service: NsdServiceInfo) { }
+            override fun onStartDiscoveryFailed(type: String, code: Int) { }
+            override fun onStopDiscoveryFailed(type: String, code: Int) { }
+        }
+        listView.setOnItemClickListener { _, _, position, _ ->
+            val service = found.getOrNull(position) ?: return@setOnItemClickListener
+            val host = service.host?.hostAddress ?: return@setOnItemClickListener
+            dialog.dismiss()
+            askPinAndSend(host, service.port, files)
+        }
+        dialog.setOnDismissListener {
+            try { nsd.stopServiceDiscovery(discoveryListener) } catch (e: Exception) { }
+        }
+        dialog.show()
+        try {
+            nsd.discoverServices("_narra._tcp", NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+        } catch (e: Exception) {
+            toastLong("端末の検索を開始できませんでした")
+        }
+    }
+
+    private fun askPinAndSend(host: String, port: Int, files: List<File>) {
+        val input = EditText(this).apply {
+            hint = "4桁のPIN"
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        AlertDialog.Builder(this)
+            .setTitle("送信先のPIN")
+            .setView(input)
+            .setPositiveButton("送信") { _, _ ->
+                val pin = input.text.toString().trim()
+                if (pin.isEmpty()) return@setPositiveButton
+                sendFilesHttp(host, port, pin, files)
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun sendFilesHttp(host: String, port: Int, pin: String, files: List<File>) {
+        val (dialog, update) = showProgress("送信中")
+        workPool.execute {
+            try {
+                val client = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .writeTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                val builder = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
+                builder.addFormDataPart("pin", pin)
+                files.forEach { file ->
+                    update("送信中： ${file.name}")
+                    builder.addFormDataPart(
+                        "files", file.name,
+                        file.asRequestBody("application/octet-stream".toMediaType())
+                    )
+                }
+                val request = okhttp3.Request.Builder()
+                    .url("http://$host:$port/upload")
+                    .post(builder.build())
+                    .build()
+                client.newCall(request).execute().use { res ->
+                    val body = res.body?.string() ?: ""
+                    runOnUiThread {
+                        dialog.dismiss()
+                        if (res.isSuccessful && body.contains("受け取りました")) {
+                            toastLong("${files.size} 件を送信しました")
+                            clearSelection()
+                        } else {
+                            toastLong("送信に失敗しました（PINを確認してください）")
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    dialog.dismiss()
+                    toastLong("送信に失敗しました： ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
     override fun onBackPressed() {
         when {
             drawerScroll.visibility == View.VISIBLE -> closeDrawer()
@@ -2449,7 +3156,17 @@ class MainActivity : AppCompatActivity() {
                     showHome()
                 }
             }
-            screen == Screen.TRASH || screen == Screen.SEARCH || screen == Screen.CATEGORY || screen == Screen.PANEL -> showHome()
+            screen == Screen.PANEL && panelKind == "remote" -> {
+                if (remotePath.isNotEmpty()) {
+                    remotePath = parentRemote(remotePath)
+                    loadRemote()
+                } else {
+                    closeRemote()
+                    showNetwork()
+                }
+            }
+            // 一覧系の画面から戻るときは、ホームで上書きせずアクティブなタブの場所に戻る
+            screen == Screen.TRASH || screen == Screen.SEARCH || screen == Screen.CATEGORY || screen == Screen.PANEL -> restoreActiveTab()
             else -> {
                 @Suppress("DEPRECATION")
                 super.onBackPressed()
