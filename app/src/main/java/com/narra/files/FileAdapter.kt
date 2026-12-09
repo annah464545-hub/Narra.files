@@ -166,15 +166,17 @@ class FileAdapter(
         holder.thumb.visibility = View.GONE
         holder.thumb.setImageBitmap(null)
         // サムネイルの横幅を独自アイコン（正方形フィット）の幅に揃える
+        val density = holder.itemView.context.resources.displayMetrics.density
         val thumbLp = holder.thumb.layoutParams as FrameLayout.LayoutParams
         if (gridMode) {
-            thumbLp.width = dp(80); thumbLp.height = dp(80)
+            val side = (80 * density).toInt()
+            thumbLp.width = side; thumbLp.height = side
         } else {
             thumbLp.width = -1; thumbLp.height = -1
         }
         thumbLp.gravity = android.view.Gravity.CENTER
         holder.thumb.layoutParams = thumbLp
-        val thumbPad = (4 * holder.itemView.context.resources.displayMetrics.density).toInt()
+        val thumbPad = (4 * density).toInt()
         holder.thumb.setPadding(thumbPad, thumbPad, thumbPad, thumbPad)
         holder.thumb.tag = file.absolutePath
         if (file.isFile && (Util.isImage(file) || Util.isVideo(file) || Util.extOf(file) == "apk")) {
