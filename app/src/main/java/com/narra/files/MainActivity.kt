@@ -61,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabBar: LinearLayout
     private val tabs = mutableListOf<String?>()
     private var activeTab: Int = 0
+    private var appsFilterRender: ((String) -> Unit)? = null
 
     private var screen: Screen = Screen.HOME
     private var currentDir: File? = null
@@ -238,7 +239,13 @@ class MainActivity : AppCompatActivity() {
             }
             topBar.addView(b, LinearLayout.LayoutParams(dp(42), dp(40)))
         }
-        topIconBtn("search", "検索") { if (screen == Screen.BROWSE) showSearchDialog() else showGlobalSearchDialog() }
+        topIconBtn("search", "検索") {
+            when {
+                screen == Screen.BROWSE -> showSearchDialog()
+                screen == Screen.PANEL && panelKind == "apps" -> showAppSearchDialog()
+                else -> showGlobalSearchDialog()
+            }
+        }
         topIconBtn("apps", "表示切り替え") { showViewMenu() }
         topIconBtn("sliders", "メニュー") { showMainMenu() }
         root.addView(topBar, LinearLayout.LayoutParams(-1, -2))
@@ -1237,12 +1244,23 @@ class MainActivity : AppCompatActivity() {
                     })
                     return@runOnUiThread
                 }
+                fun renderApps(filter: String) {
+                panelContent.removeAllViews()
+                val shown = if (filter.isEmpty()) rows else rows.filter {
+                    it.label.contains(filter, ignoreCase = true) || it.app.packageName.contains(filter, ignoreCase = true)
+                }
                 panelContent.addView(TextView(this).apply {
-                    text = "${rows.size} 個のアプリ"
+                    text = if (filter.isEmpty()) "${shown.size} 個のアプリ" else "「$filter」の検索結果：${shown.size} 個のアプリ"
                     textSize = 13f
                     setPadding(0, 0, 0, dp(8))
                 })
-                rows.forEach { r ->
+                if (filter.isNotEmpty()) {
+                    panelContent.addView(Button(this).apply {
+                        text = "検索を解除して全件表示"
+                        setOnClickListener { renderApps("") }
+                    })
+                }
+                shown.forEach { r ->
                     val row = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
@@ -1267,8 +1285,26 @@ class MainActivity : AppCompatActivity() {
                     row.setOnClickListener { showAppMenu(r.app, r.label, r.version) }
                     panelContent.addView(row)
                 }
+                }
+                appsFilterRender = { renderApps(it) }
+                renderApps("")
             }
         }
+    }
+
+    private fun showAppSearchDialog() {
+        val render = appsFilterRender
+        if (render == null) {
+            toast("アプリ一覧の読み込みが終わってから検索してください")
+            return
+        }
+        val input = EditText(this).apply { hint = "アプリ名またはパッケージ名" }
+        AlertDialog.Builder(this)
+            .setTitle("アプリを検索")
+            .setView(input)
+            .setPositiveButton("検索") { _, _ -> render(input.text.toString().trim()) }
+            .setNegativeButton("キャンセル", null)
+            .show()
     }
 
     private fun showAppMenu(app: android.content.pm.ApplicationInfo, label: String, version: String) {
