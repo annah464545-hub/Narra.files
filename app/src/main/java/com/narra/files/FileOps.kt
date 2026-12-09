@@ -248,7 +248,7 @@ object FileOps {
                 var header = rar.nextFileHeader()
                 while (header != null) {
                     if (cancel.get()) return false
-                    val entryName = header.fileNameString
+                    val entryName = header.fileName
                     val outFile = safeOutFile(destDir, entryName)
                     if (outFile != null) {
                         if (header.isDirectory) {
@@ -261,6 +261,8 @@ object FileOps {
                             BufferedOutputStream(FileOutputStream(outFile)).use { output ->
                                 rar.extractFile(header, output)
                             }
+                            val expected = header.fullUnpackSize
+                            if (expected > 0 && outFile.length() != expected) return false
                         }
                     }
                     header = rar.nextFileHeader()
@@ -317,7 +319,8 @@ object FileOps {
 
     private fun safeOutFile(destDir: File, entryName: String): File? {
         val destCanonical = destDir.canonicalPath
-        val outFile = File(destDir, entryName)
+        val normalized = entryName.replace('\\', '/')
+        val outFile = File(destDir, normalized)
         val c = outFile.canonicalPath
         return if (c == destCanonical || c.startsWith(destCanonical + File.separator)) outFile else null
     }
