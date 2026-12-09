@@ -113,7 +113,7 @@ class FileAdapter(
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(dp(2), dp(8), dp(2), dp(8))
             }
-            col.addView(tile, LinearLayout.LayoutParams(dp(88), dp(88)))
+            col.addView(tile, LinearLayout.LayoutParams(-1, dp(100)))
             name.gravity = Gravity.CENTER
             name.setPadding(0, dp(6), 0, 0)
             col.addView(name, LinearLayout.LayoutParams(-1, -2))
@@ -126,7 +126,7 @@ class FileAdapter(
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(12), dp(8), dp(12), dp(8))
             }
-            row.addView(tile, LinearLayout.LayoutParams(dp(64), dp(64)))
+            row.addView(tile, LinearLayout.LayoutParams(dp(72), dp(72)))
             val texts = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), 0, 0, 0)
