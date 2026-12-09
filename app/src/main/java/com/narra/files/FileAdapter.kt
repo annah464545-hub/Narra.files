@@ -165,7 +165,7 @@ class FileAdapter(
         holder.icon.visibility = View.VISIBLE
         holder.thumb.visibility = View.GONE
         holder.thumb.setImageBitmap(null)
-        val thumbPad = (6 * holder.itemView.context.resources.displayMetrics.density).toInt()
+        val thumbPad = (4 * holder.itemView.context.resources.displayMetrics.density).toInt()
         holder.thumb.setPadding(thumbPad, thumbPad, thumbPad, thumbPad)
         holder.thumb.tag = file.absolutePath
         if (file.isFile && (Util.isImage(file) || Util.isVideo(file) || Util.extOf(file) == "apk")) {
@@ -225,7 +225,7 @@ class FileAdapter(
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(bmp)
         // 余白を残して自然な大きさで表示する（引き伸ばし防止）
-        val inset = 12
+        val inset = 0
         drawable.setBounds(inset, inset, size - inset, size - inset)
         drawable.draw(canvas)
         return bmp
