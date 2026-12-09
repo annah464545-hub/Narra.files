@@ -113,7 +113,7 @@ class FileAdapter(
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(dp(2), dp(8), dp(2), dp(8))
             }
-            col.addView(tile, LinearLayout.LayoutParams(-1, dp(92)))
+            col.addView(tile, LinearLayout.LayoutParams(-1, dp(124)))
             name.gravity = Gravity.CENTER
             name.setPadding(0, dp(6), 0, 0)
             col.addView(name, LinearLayout.LayoutParams(-1, -2))
