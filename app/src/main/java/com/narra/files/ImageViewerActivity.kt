@@ -29,13 +29,18 @@ class ImageViewerActivity : AppCompatActivity() {
     private var index = 0
     private var generation = 0
     private var animated: AnimatedImageDrawable? = null
+    // 自分が所有する静止画Bitmap（差し替え時に解放する）
+    private var currentBitmap: Bitmap? = null
+    private lateinit var prevButton: Button
+    private lateinit var nextButton: Button
+    private lateinit var bottomBar: LinearLayout
     private val pool = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val path = intent.getStringExtra("path") ?: run { finish(); return }
         val start = File(path)
-        files = ViewerUtil.siblingsOf(start) { Util.isImage(it) }
+        files = ViewerUtil.siblingsOf(this, start) { Util.isImage(it) }
         index = savedInstanceState?.getInt("index")
             ?: files.indexOfFirst { it.absolutePath == start.absolutePath }.coerceAtLeast(0)
         if (index !in files.indices) index = 0
@@ -61,15 +66,39 @@ class ImageViewerActivity : AppCompatActivity() {
         topBar.addView(smallButton("他アプリ") { ViewerUtil.openWithOther(this, files[index]) })
         topBar.addView(smallButton("ゴミ箱") { confirmTrash() })
         root.addView(topBar, FrameLayout.LayoutParams(-1, -2).apply { gravity = Gravity.TOP })
+
+        bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(0xCC000000.toInt())
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        prevButton = Button(this).apply {
+            text = "◀ 前へ"
+            setOnClickListener { move(-1) }
+        }
+        nextButton = Button(this).apply {
+            text = "次へ ▶"
+            setOnClickListener { move(1) }
+        }
+        bottomBar.addView(prevButton)
+        bottomBar.addView(nextButton)
+        root.addView(bottomBar, FrameLayout.LayoutParams(-1, -2).apply { gravity = Gravity.BOTTOM })
+
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             topBar.setPadding(dp(8), bars.top + dp(6), dp(8), dp(6))
+            bottomBar.setPadding(dp(8), dp(4), dp(8), bars.bottom + dp(4))
             insets
         }
 
         imageView.onSwipeLeft = { move(1) }
         imageView.onSwipeRight = { move(-1) }
-        imageView.onTap = { topBar.visibility = if (topBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+        imageView.onTap = {
+            val v = if (topBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            topBar.visibility = v
+            bottomBar.visibility = v
+        }
 
         setContentView(root)
         showCurrent()
@@ -107,13 +136,22 @@ class ImageViewerActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateNavButtons() {
+        prevButton.isEnabled = index > 0
+        nextButton.isEnabled = index < files.size - 1
+    }
+
     private fun showCurrent() {
         val file = files[index]
         val gen = ++generation
         animated?.stop()
         animated = null
         imageView.setImageDrawable(null)
+        // 表示を外した後で、前の静止画Bitmapを解放する
+        currentBitmap?.let { if (!it.isRecycled) it.recycle() }
+        currentBitmap = null
         titleView.text = "${file.name}  (${index + 1}/${files.size})"
+        updateNavButtons()
         val ext = Util.extOf(file)
         if (ext == "gif" || ext == "webp") {
             pool.execute {
@@ -133,44 +171,60 @@ class ImageViewerActivity : AppCompatActivity() {
                 } catch (e: OutOfMemoryError) {
                     null
                 }
+                // アニメーションとして読めなければ、静止画として表示を試みる
+                val fallbackBmp = if (drawable == null) decodeStatic(file) else null
                 runOnUiThread {
                     if (!isFinishing && gen == generation) {
                         if (drawable != null) {
                             imageView.setImageDrawable(drawable)
                             val anim = drawable as? AnimatedImageDrawable
+                            // アニメーションでない静止画は、差し替え時に解放できるよう保持する
+                            if (anim == null) currentBitmap = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
                             if (anim != null) {
                                 anim.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
                                 animated = anim
                                 anim.start()
                             }
+                        } else if (fallbackBmp != null) {
+                            currentBitmap = fallbackBmp
+                            imageView.setImageBitmap(fallbackBmp)
                         } else {
                             titleView.text = "${file.name}（表示できませんでした）"
                         }
+                    } else {
+                        if (fallbackBmp != null && !fallbackBmp.isRecycled) fallbackBmp.recycle()
                     }
                 }
             }
             return
         }
         pool.execute {
-            val bmp = try {
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.absolutePath, opts)
-                var sample = 1
-                while (opts.outWidth / sample > 2048 || opts.outHeight / sample > 2048) sample *= 2
-                val decoded = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
-                decoded?.let { applyExifRotation(it, file) }
-            } catch (e: Exception) {
-                null
-            } catch (e: OutOfMemoryError) {
-                null
-            }
+            val bmp = decodeStatic(file)
             runOnUiThread {
                 if (!isFinishing && gen == generation) {
-                    if (bmp != null) imageView.setImageBitmap(bmp)
-                    else titleView.text = "${file.name}（表示できませんでした）"
+                    if (bmp != null) {
+                        currentBitmap = bmp
+                        imageView.setImageBitmap(bmp)
+                    } else titleView.text = "${file.name}（表示できませんでした）"
+                } else {
+                    if (bmp != null && !bmp.isRecycled) bmp.recycle()
                 }
             }
         }
+    }
+
+    // 静止画として読み込み、EXIF回転を反映する（失敗時は null）
+    private fun decodeStatic(file: File): Bitmap? = try {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        var sample = 1
+        while (opts.outWidth / sample > 2048 || opts.outHeight / sample > 2048) sample *= 2
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        decoded?.let { applyExifRotation(it, file) }
+    } catch (e: Exception) {
+        null
+    } catch (e: OutOfMemoryError) {
+        null
     }
 
     // カメラ写真のEXIF回転を反映する
@@ -224,6 +278,8 @@ class ImageViewerActivity : AppCompatActivity() {
     override fun onDestroy() {
         animated?.stop()
         pool.shutdownNow()
+        currentBitmap?.let { if (!it.isRecycled) it.recycle() }
+        currentBitmap = null
         super.onDestroy()
     }
 }

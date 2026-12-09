@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.TextWatcher
@@ -17,10 +18,15 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
@@ -46,9 +52,13 @@ class TextEditActivity : AppCompatActivity() {
     private var bomBytes: ByteArray = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
     private var wrap = true
     private var fontSize = 14f
+    // キーストロークごとに全文比較しないための変更フラグ（Undo/Redo直後だけ正確に再計算する）
+    private var dirtyFlag = false
+    // 読み込み時にCRLFが優勢だったファイルは保存時もCRLFに戻す
+    private var useCrlf = false
 
     // 差分ベースのUndo履歴（全文コピー方式は大ファイルでメモリを圧迫するため）
-    private data class Edit(val start: Int, val removed: String, var inserted: String, val selBefore: Int, var time: Long)
+    private data class Edit(val start: Int, val removed: String, var inserted: String, val selBefore: Int, var time: Long, val firstTime: Long)
     private val undoStack = ArrayDeque<Edit>()
     private val redoStack = ArrayDeque<Edit>()
     private var applyingHistory = false
@@ -61,6 +71,11 @@ class TextEditActivity : AppCompatActivity() {
         private const val MAX_BYTES = 5 * 1024 * 1024
         private const val HISTORY_CHAR_CAP = 2_000_000
         private const val COALESCE_MS = 1500L
+        // 統合の上限: 先頭の編集から3秒、または統合後の変更文字数200を超えたら統合を止める
+        private const val MERGE_SPAN_MS = 3000L
+        private const val MERGE_CHAR_CAP = 200
+        private const val DRAFT_MAGIC = 0x4E465244
+        private const val DRAFT_NAME = "editor_draft.bin"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -124,6 +139,12 @@ class TextEditActivity : AppCompatActivity() {
         }
         root.addView(infoView, LinearLayout.LayoutParams(-1, -2))
         setContentView(root)
+        // ジェスチャー戻るでも未保存確認を確実に出す（onBackPressed上書きに頼らない）
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                handleBack()
+            }
+        })
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
@@ -145,7 +166,9 @@ class TextEditActivity : AppCompatActivity() {
             }
             override fun afterTextChanged(s: Editable?) {
                 if (!applyingHistory && s != null && pendingStart >= 0) {
-                    pushEdit(Edit(pendingStart, pendingRemoved, pendingInserted, pendingSel, System.currentTimeMillis()))
+                    if (pendingRemoved.isNotEmpty() || pendingInserted.isNotEmpty()) dirtyFlag = true
+                    val now = System.currentTimeMillis()
+                    pushEdit(Edit(pendingStart, pendingRemoved, pendingInserted, pendingSel, now, now))
                     pendingStart = -1
                     pendingRemoved = ""
                     pendingInserted = ""
@@ -162,31 +185,45 @@ class TextEditActivity : AppCompatActivity() {
         updateInfo()
     }
 
-    // 直前の編集とまとめられるもの（連続入力・IME変換中の更新）は1件に統合する
+    // 直前の編集とまとめられるもの（連続入力・IME変換中の更新）は1件に統合する。
+    // ただし先頭の編集から3秒を超えた場合と、統合後の変更文字数が200を超える場合は統合を止める
+    // （無制限に統合するとUndo1回で数分ぶんの入力が消えてしまうため）
     private fun pushEdit(e: Edit) {
         if (e.removed.isEmpty() && e.inserted.isEmpty()) return
         redoStack.clear()
         val last = undoStack.lastOrNull()
-        if (last != null && e.time - last.time <= COALESCE_MS) {
+        if (last != null && e.time - last.time <= COALESCE_MS && e.time - last.firstTime <= MERGE_SPAN_MS) {
             val lastEnd = last.start + last.inserted.length
             when {
                 // 末尾への連続挿入
                 e.removed.isEmpty() && e.start == lastEnd -> {
-                    last.inserted += e.inserted
-                    last.time = e.time
-                    return
+                    if (last.removed.length + last.inserted.length + e.inserted.length <= MERGE_CHAR_CAP) {
+                        last.inserted += e.inserted
+                        last.time = e.time
+                        trimHistory()
+                        return
+                    }
                 }
                 // IME変換中など、直前の挿入範囲内での書き換え
                 e.start >= last.start && e.start + e.removed.length <= lastEnd -> {
                     val rel = e.start - last.start
-                    last.inserted = last.inserted.substring(0, rel) + e.inserted +
+                    val merged = last.inserted.substring(0, rel) + e.inserted +
                         last.inserted.substring(rel + e.removed.length)
-                    last.time = e.time
-                    return
+                    if (last.removed.length + merged.length <= MERGE_CHAR_CAP) {
+                        last.inserted = merged
+                        last.time = e.time
+                        trimHistory()
+                        return
+                    }
                 }
             }
         }
         undoStack.addLast(e)
+        trimHistory()
+    }
+
+    // 履歴の合計文字数が上限を超えたら古いものから捨てる（統合後の編集にも適用する）
+    private fun trimHistory() {
         var total = undoStack.sumOf { it.removed.length + it.inserted.length }
         while (total > HISTORY_CHAR_CAP && undoStack.size > 1) {
             val dropped = undoStack.removeFirst()
@@ -196,39 +233,95 @@ class TextEditActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        // 本文はBundleに入れず下書きファイルへ書く（大きい本文でTransactionTooLargeExceptionになるため）。
+        // Bundleには小さな目印だけを入れる
+        val ok = try {
+            writeDraft()
+            true
+        } catch (e: Exception) {
+            false
+        }
+        outState.putBoolean("hasDraft", ok)
+    }
+
+    // 下書きファイル形式: magic(int), version(int), 各文字列は「長さ(int)+UTF-8バイト列」
+    private fun writeDraft() {
         val text = editor.text.toString()
-        // Bundleの容量制限を超えない範囲でのみ本文を保存する
-        if (text.length <= 200_000) {
-            outState.putString("text", text)
-            outState.putString("original", original)
-            outState.putString("filePath", file?.absolutePath)
-            outState.putString("uriStr", uri?.toString())
-            outState.putString("displayName", displayName)
-            outState.putString("charsetName", charset.name())
-            outState.putBoolean("hasBom", hasBom)
-            outState.putInt("selStart", editor.selectionStart)
-            outState.putInt("selEnd", editor.selectionEnd)
+        val tmp = File(filesDir, DRAFT_NAME + ".tmp")
+        DataOutputStream(FileOutputStream(tmp)).use { out ->
+            out.writeInt(DRAFT_MAGIC)
+            out.writeInt(1)
+            out.writeBoolean(file != null)
+            if (file != null) writeDraftStr(out, file!!.absolutePath)
+            out.writeBoolean(uri != null)
+            if (uri != null) writeDraftStr(out, uri!!.toString())
+            writeDraftStr(out, displayName)
+            writeDraftStr(out, charset.name())
+            out.writeBoolean(hasBom)
+            out.writeBoolean(useCrlf)
+            out.writeInt(editor.selectionStart.coerceAtLeast(0))
+            out.writeInt(editor.selectionEnd.coerceAtLeast(0))
+            writeDraftStr(out, original)
+            writeDraftStr(out, text)
+        }
+        val dest = File(filesDir, DRAFT_NAME)
+        if (!tmp.renameTo(dest)) {
+            tmp.copyTo(dest, overwrite = true)
+            tmp.delete()
         }
     }
 
+    private fun writeDraftStr(out: DataOutputStream, s: String) {
+        val b = s.toByteArray(Charsets.UTF_8)
+        out.writeInt(b.size)
+        out.write(b)
+    }
+
+    private fun readDraftStr(input: DataInputStream): String {
+        val len = input.readInt()
+        if (len < 0 || len > 64 * 1024 * 1024) throw IllegalStateException("下書きが壊れています")
+        val b = ByteArray(len)
+        input.readFully(b)
+        return String(b, Charsets.UTF_8)
+    }
+
+    private fun deleteDraft() {
+        try { File(filesDir, DRAFT_NAME).delete() } catch (e: Exception) { }
+        try { File(filesDir, DRAFT_NAME + ".tmp").delete() } catch (e: Exception) { }
+    }
+
     private fun restoreState(state: Bundle): Boolean {
-        val text = state.getString("text") ?: return false
-        original = state.getString("original") ?: ""
-        file = state.getString("filePath")?.let { File(it) }
-        uri = state.getString("uriStr")?.let { Uri.parse(it) }
-        displayName = state.getString("displayName") ?: "無題.txt"
-        charset = try { Charset.forName(state.getString("charsetName") ?: "UTF-8") } catch (e: Exception) { Charsets.UTF_8 }
-        hasBom = state.getBoolean("hasBom")
-        bomBytes = bomFor(charset)
-        applyingHistory = true
-        editor.setText(text)
-        applyingHistory = false
-        undoStack.clear()
-        redoStack.clear()
-        titleView.text = displayName
-        val sel = state.getInt("selStart").coerceIn(0, text.length)
-        editor.setSelection(sel)
-        return true
+        if (!state.getBoolean("hasDraft")) return false
+        val draft = File(filesDir, DRAFT_NAME)
+        if (!draft.exists()) return false
+        return try {
+            DataInputStream(FileInputStream(draft)).use { input ->
+                if (input.readInt() != DRAFT_MAGIC) return false
+                input.readInt() // version
+                file = if (input.readBoolean()) File(readDraftStr(input)) else null
+                uri = if (input.readBoolean()) Uri.parse(readDraftStr(input)) else null
+                displayName = readDraftStr(input)
+                charset = try { Charset.forName(readDraftStr(input)) } catch (e: Exception) { Charsets.UTF_8 }
+                hasBom = input.readBoolean()
+                useCrlf = input.readBoolean()
+                val selStart = input.readInt()
+                input.readInt() // selEnd（復元時は開始位置のみ使う）
+                original = readDraftStr(input)
+                val text = readDraftStr(input)
+                bomBytes = bomFor(charset)
+                applyingHistory = true
+                editor.setText(text)
+                applyingHistory = false
+                undoStack.clear()
+                redoStack.clear()
+                dirtyFlag = text != original
+                titleView.text = displayName
+                editor.setSelection(selStart.coerceIn(0, text.length))
+                true
+            }
+        } catch (e: Exception) {
+            false
+        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -257,6 +350,7 @@ class TextEditActivity : AppCompatActivity() {
                 editor.setText(shared)
                 applyingHistory = false
                 original = ""
+                dirtyFlag = shared.isNotEmpty()
                 if (shared.isNotEmpty()) {
                     undoStack.clear()
                     redoStack.clear()
@@ -271,32 +365,36 @@ class TextEditActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadFile(f: File) {
+    // finishOnFail=false のときは失敗しても画面を閉じず、現在の文書をそのまま残す（「開く」から呼ぶ場合）
+    private fun loadFile(f: File, finishOnFail: Boolean = true) {
         if (!f.exists()) {
             Toast.makeText(this, "ファイルが見つかりません", Toast.LENGTH_LONG).show()
-            finish()
+            if (finishOnFail) finish()
             return
         }
         if (f.length() > MAX_BYTES) {
             Toast.makeText(this, "ファイルが大きいため開けません（5MBまで）", Toast.LENGTH_LONG).show()
-            finish()
+            if (finishOnFail) finish()
             return
         }
         val bytes = try {
             f.readBytes()
         } catch (e: Exception) {
             Toast.makeText(this, "ファイルを読み込めませんでした: " + e.message, Toast.LENGTH_LONG).show()
-            finish()
+            if (finishOnFail) finish()
+            return
+        }
+        if (!applyBytes(bytes)) {
+            if (finishOnFail) finish()
             return
         }
         file = f
         uri = null
         displayName = f.name
-        applyBytes(bytes)
         titleView.text = displayName
     }
 
-    private fun loadUri(u: Uri) {
+    private fun loadUri(u: Uri, finishOnFail: Boolean = true) {
         val bytes = try {
             val stream = contentResolver.openInputStream(u)
                 ?: throw IllegalStateException("読み込めませんでした")
@@ -315,18 +413,21 @@ class TextEditActivity : AppCompatActivity() {
             }
         } catch (e: Exception) {
             Toast.makeText(this, "ファイルを読み込めませんでした: " + e.message, Toast.LENGTH_LONG).show()
-            finish()
+            if (finishOnFail) finish()
             return
         }
         if (bytes == null) {
             Toast.makeText(this, "ファイルが大きいため開けません（5MBまで）", Toast.LENGTH_LONG).show()
-            finish()
+            if (finishOnFail) finish()
+            return
+        }
+        if (!applyBytes(bytes)) {
+            if (finishOnFail) finish()
             return
         }
         uri = u
         file = null
         displayName = queryName(u) ?: "テキスト"
-        applyBytes(bytes)
         titleView.text = displayName
     }
 
@@ -344,46 +445,112 @@ class TextEditActivity : AppCompatActivity() {
     private fun bomFor(cs: Charset): ByteArray = when (cs.name()) {
         "UTF-16LE" -> byteArrayOf(0xFF.toByte(), 0xFE.toByte())
         "UTF-16BE" -> byteArrayOf(0xFE.toByte(), 0xFF.toByte())
+        "UTF-32LE" -> byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0, 0)
+        "UTF-32BE" -> byteArrayOf(0, 0, 0xFE.toByte(), 0xFF.toByte())
         else -> byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
     }
 
-    private fun applyBytes(bytes: ByteArray) {
+    // 文字コードを判定して本文を反映する。未対応の文字コードなら false を返し、現在の文書には触れない
+    private fun applyBytes(bytes: ByteArray): Boolean {
+        var decodedText: String
+        var decodedCharset: Charset
+        var decodedBom: Boolean
         when {
+            // UTF-32のBOMはUTF-16LEのBOM（FF FE）で始まるため、UTF-16より先に判定する
+            bytes.size >= 4 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() && bytes[2] == 0.toByte() && bytes[3] == 0.toByte() -> {
+                val cs = try { Charset.forName("UTF-32LE") } catch (e: Exception) { null }
+                if (cs == null) {
+                    Toast.makeText(this, "未対応の文字コードです", Toast.LENGTH_LONG).show()
+                    return false
+                }
+                decodedBom = true
+                decodedCharset = cs
+                decodedText = String(bytes.copyOfRange(4, bytes.size), cs)
+            }
+            bytes.size >= 4 && bytes[0] == 0.toByte() && bytes[1] == 0.toByte() && bytes[2] == 0xFE.toByte() && bytes[3] == 0xFF.toByte() -> {
+                val cs = try { Charset.forName("UTF-32BE") } catch (e: Exception) { null }
+                if (cs == null) {
+                    Toast.makeText(this, "未対応の文字コードです", Toast.LENGTH_LONG).show()
+                    return false
+                }
+                decodedBom = true
+                decodedCharset = cs
+                decodedText = String(bytes.copyOfRange(4, bytes.size), cs)
+            }
             bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() -> {
-                hasBom = true
-                charset = Charset.forName("UTF-16LE")
-                bomBytes = bomFor(charset)
-                original = String(bytes.copyOfRange(2, bytes.size), charset)
+                decodedBom = true
+                decodedCharset = Charset.forName("UTF-16LE")
+                decodedText = String(bytes.copyOfRange(2, bytes.size), decodedCharset)
             }
             bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() -> {
-                hasBom = true
-                charset = Charset.forName("UTF-16BE")
-                bomBytes = bomFor(charset)
-                original = String(bytes.copyOfRange(2, bytes.size), charset)
+                decodedBom = true
+                decodedCharset = Charset.forName("UTF-16BE")
+                decodedText = String(bytes.copyOfRange(2, bytes.size), decodedCharset)
             }
             bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() -> {
-                hasBom = true
-                charset = Charsets.UTF_8
-                bomBytes = bomFor(charset)
-                original = String(bytes.copyOfRange(3, bytes.size), Charsets.UTF_8)
+                decodedBom = true
+                decodedCharset = Charsets.UTF_8
+                decodedText = String(bytes.copyOfRange(3, bytes.size), Charsets.UTF_8)
             }
             else -> {
-                hasBom = false
+                decodedBom = false
                 val decoded = decode(bytes)
-                charset = decoded.second
-                bomBytes = bomFor(charset)
-                original = decoded.first
+                decodedCharset = decoded.second
+                decodedText = decoded.first
             }
         }
+        // 改行コード: CRLFが優勢なら保存時にCRLFへ戻す（編集中はLFにそろえる）
+        var crlfCount = 0
+        var lfOnlyCount = 0
+        var i = 0
+        while (i < decodedText.length) {
+            if (decodedText[i] == '\n') {
+                if (i > 0 && decodedText[i - 1] == '\r') crlfCount++ else lfOnlyCount++
+            }
+            i++
+        }
+        useCrlf = crlfCount > 0 && crlfCount >= lfOnlyCount
+        if (useCrlf) decodedText = decodedText.replace("\r\n", "\n")
+        hasBom = decodedBom
+        charset = decodedCharset
+        bomBytes = bomFor(charset)
+        original = decodedText
         applyingHistory = true
         editor.setText(original)
         applyingHistory = false
         undoStack.clear()
         redoStack.clear()
+        dirtyFlag = false
+        deleteDraft()
+        return true
     }
 
-    // UTF-8として厳密に読めればUTF-8、読めなければShift_JIS（Windows-31J）として扱う
+    // BOMなしUTF-16の推定: 先頭約2KBでNULバイトが奇数位置／偶数位置のどちらかに強く偏っていればUTF-16とみなす
+    private fun guessUtf16(bytes: ByteArray): Charset? {
+        val sample = minOf(bytes.size, 2048)
+        val pairs = sample / 2
+        if (pairs < 8) return null
+        var evenNul = 0
+        var oddNul = 0
+        for (p in 0 until pairs) {
+            if (bytes[p * 2] == 0.toByte()) evenNul++
+            if (bytes[p * 2 + 1] == 0.toByte()) oddNul++
+        }
+        val evenRatio = evenNul.toFloat() / pairs
+        val oddRatio = oddNul.toFloat() / pairs
+        return when {
+            oddRatio > 0.30f && evenRatio < 0.05f -> Charset.forName("UTF-16LE")
+            evenRatio > 0.30f && oddRatio < 0.05f -> Charset.forName("UTF-16BE")
+            else -> null
+        }
+    }
+
+    // BOMなしUTF-16らしいものはUTF-16として読み、UTF-8として厳密に読めればUTF-8、
+    // 読めなければShift_JIS（Windows-31J）として扱う
     private fun decode(bytes: ByteArray): Pair<String, Charset> {
+        guessUtf16(bytes)?.let { cs ->
+            return Pair(String(bytes, cs), cs)
+        }
         return try {
             val decoder = Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
@@ -400,16 +567,47 @@ class TextEditActivity : AppCompatActivity() {
 
     // 変換できない文字がある場合はnullを返し、保存を中止する（無言で「?」に潰さない）
     private fun encode(text: String): ByteArray? {
+        val outText = if (useCrlf) text.replace("\r\n", "\n").replace("\n", "\r\n") else text
         val encoder = charset.newEncoder()
             .onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
         val body = try {
-            val bb = encoder.encode(java.nio.CharBuffer.wrap(text))
+            val bb = encoder.encode(java.nio.CharBuffer.wrap(outText))
             ByteArray(bb.remaining()).also { bb.get(it) }
         } catch (e: Exception) {
             return null
         }
         return if (hasBom) bomBytes + body else body
+    }
+
+    // 変換できない文字があるときの逃げ道: UTF-8に切り替えて保存するか選ばせる（無言で置換しない）
+    private fun onEncodeFailed(retry: () -> Unit) {
+        if (charset == Charsets.UTF_8) {
+            Toast.makeText(this, "この文字コード（${charsetLabel()}）では保存できない文字が含まれています", Toast.LENGTH_LONG).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("保存できません")
+            .setMessage("この文字コード（${charsetLabel()}）では保存できない文字が含まれています。UTF-8で保存しますか？")
+            .setPositiveButton("UTF-8で保存する") { _, _ ->
+                charset = Charsets.UTF_8
+                hasBom = false
+                bomBytes = bomFor(charset)
+                retry()
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    // 一時ファイルに書いてから置き換える（途中で失敗しても元のファイルが壊れない）
+    private fun writeBytesAtomic(target: File, bytes: ByteArray) {
+        val dir = target.parentFile
+        val tmp = if (dir != null) File(dir, target.name + ".tmp") else File(target.name + ".tmp")
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(target)) {
+            target.writeBytes(bytes)
+            tmp.delete()
+        }
     }
 
     // ---------- 保存 ----------
@@ -419,14 +617,16 @@ class TextEditActivity : AppCompatActivity() {
         val text = editor.text.toString()
         val bytes = encode(text)
         if (bytes == null) {
-            Toast.makeText(this, "この文字コード（${charsetLabel()}）では保存できない文字が含まれています", Toast.LENGTH_LONG).show()
+            onEncodeFailed { save(onSaved) }
             return
         }
         when {
             file != null -> {
                 try {
-                    file!!.writeBytes(bytes)
+                    writeBytesAtomic(file!!, bytes)
                     original = text
+                    dirtyFlag = false
+                    deleteDraft()
                     Toast.makeText(this, "保存しました", Toast.LENGTH_SHORT).show()
                     updateInfo()
                     onSaved?.invoke()
@@ -440,10 +640,17 @@ class TextEditActivity : AppCompatActivity() {
                         contentResolver.openOutputStream(uri!!, "wt")?.use { it.write(bytes) }
                             ?: throw IllegalStateException("保存先を開けませんでした")
                     } catch (e: Exception) {
-                        contentResolver.openOutputStream(uri!!, "w")?.use { it.write(bytes) }
+                        // "w" では古い末尾が残ることがあるため、書いた長さまで切り詰める
+                        val pfd = contentResolver.openFileDescriptor(uri!!, "w")
                             ?: throw IllegalStateException("保存先を開けませんでした")
+                        ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out ->
+                            out.write(bytes)
+                            out.channel.truncate(bytes.size.toLong())
+                        }
                     }
                     original = text
+                    dirtyFlag = false
+                    deleteDraft()
                     Toast.makeText(this, "保存しました", Toast.LENGTH_SHORT).show()
                     updateInfo()
                     onSaved?.invoke()
@@ -461,36 +668,35 @@ class TextEditActivity : AppCompatActivity() {
             setSelection(text.length)
         }
         val startDir = intent.getStringExtra("dir")?.let { File(it) }
-        val folders = if (startDir != null) {
-            arrayOf("現在のフォルダ（${startDir.name}）", "Downloadフォルダ", "ストレージ直下", "Documentsフォルダ")
-        } else {
-            arrayOf("Downloadフォルダ", "ストレージ直下", "Documentsフォルダ")
+        val folderLabels = mutableListOf<String>()
+        val folderDirs = mutableListOf<File>()
+        // 編集中ファイルのフォルダも選べるようにする
+        file?.parentFile?.let {
+            folderLabels.add("現在のファイルのフォルダ（${it.name}）")
+            folderDirs.add(it)
         }
+        if (startDir != null && folderDirs.none { it.absolutePath == startDir.absolutePath }) {
+            folderLabels.add("現在のフォルダ（${startDir.name}）")
+            folderDirs.add(startDir)
+        }
+        folderLabels.add("Downloadフォルダ")
+        folderDirs.add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))
+        folderLabels.add("ストレージ直下")
+        folderDirs.add(Environment.getExternalStorageDirectory())
+        folderLabels.add("Documentsフォルダ")
+        folderDirs.add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS))
         var folderIndex = 0
         AlertDialog.Builder(this)
             .setTitle("名前を付けて保存")
             .setView(input)
-            .setSingleChoiceItems(folders, 0) { _, which -> folderIndex = which }
+            .setSingleChoiceItems(folderLabels.toTypedArray(), 0) { _, which -> folderIndex = which }
             .setPositiveButton("保存") { _, _ ->
                 val name = input.text.toString().trim()
                 if (name.isEmpty() || name.contains('/') || name.contains('\\') || name == "." || name == "..") {
                     Toast.makeText(this, "ファイル名を確認してください", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                val dir = if (startDir != null) {
-                    when (folderIndex) {
-                        0 -> startDir
-                        2 -> Environment.getExternalStorageDirectory()
-                        3 -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-                        else -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                    }
-                } else {
-                    when (folderIndex) {
-                        1 -> Environment.getExternalStorageDirectory()
-                        2 -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-                        else -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                    }
-                }
+                val dir = folderDirs[folderIndex]
                 val target = File(dir, name)
                 if (target.exists()) {
                     AlertDialog.Builder(this)
@@ -511,16 +717,18 @@ class TextEditActivity : AppCompatActivity() {
         val text = editor.text.toString()
         val bytes = encode(text)
         if (bytes == null) {
-            Toast.makeText(this, "この文字コード（${charsetLabel()}）では保存できない文字が含まれています", Toast.LENGTH_LONG).show()
+            onEncodeFailed { writeTo(target, onSaved) }
             return
         }
         try {
             target.parentFile?.mkdirs()
-            target.writeBytes(bytes)
+            writeBytesAtomic(target, bytes)
             file = target
             uri = null
             displayName = target.name
             original = text
+            dirtyFlag = false
+            deleteDraft()
             titleView.text = displayName
             Toast.makeText(this, "保存しました: ${target.absolutePath}", Toast.LENGTH_LONG).show()
             updateInfo()
@@ -553,12 +761,15 @@ class TextEditActivity : AppCompatActivity() {
         charset = Charsets.UTF_8
         hasBom = false
         bomBytes = bomFor(charset)
+        useCrlf = false
         original = ""
         applyingHistory = true
         editor.setText("")
         applyingHistory = false
         undoStack.clear()
         redoStack.clear()
+        dirtyFlag = false
+        deleteDraft()
         titleView.text = displayName
         updateInfo()
     }
@@ -579,12 +790,12 @@ class TextEditActivity : AppCompatActivity() {
                     AlertDialog.Builder(this)
                         .setTitle("保存していない変更があります")
                         .setMessage("開く前に保存しますか？")
-                        .setPositiveButton("保存する") { _, _ -> save { loadFile(texts[which]) } }
-                        .setNegativeButton("保存しない") { _, _ -> loadFile(texts[which]) }
+                        .setPositiveButton("保存する") { _, _ -> save { loadFile(texts[which], finishOnFail = false) } }
+                        .setNegativeButton("保存しない") { _, _ -> loadFile(texts[which], finishOnFail = false) }
                         .setNeutralButton("キャンセル", null)
                         .show()
                 } else {
-                    loadFile(texts[which])
+                    loadFile(texts[which], finishOnFail = false)
                 }
             }
             .show()
@@ -674,36 +885,55 @@ class TextEditActivity : AppCompatActivity() {
             .show()
     }
 
+    // 未保存の変更があるまま共有・他アプリで開くと古い内容が渡ってしまうため、先に確認する
+    private fun confirmDirtyBefore(message: String, saveLabel: String, anywayLabel: String, proceed: () -> Unit) {
+        if (!isDirty()) {
+            proceed()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("保存していない変更があります")
+            .setMessage(message)
+            .setPositiveButton(saveLabel) { _, _ -> save { proceed() } }
+            .setNegativeButton(anywayLabel) { _, _ -> proceed() }
+            .setNeutralButton("キャンセル", null)
+            .show()
+    }
+
     private fun shareCurrent() {
-        val f = file
-        val u = uri
-        when {
-            f != null -> ViewerUtil.share(this, f)
-            u != null -> {
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_STREAM, u)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        confirmDirtyBefore("未保存の変更があります。保存してから共有しますか？", "保存して共有", "そのまま共有") {
+            val f = file
+            val u = uri
+            when {
+                f != null -> ViewerUtil.share(this, f)
+                u != null -> {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_STREAM, u)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(intent, "共有"))
                 }
-                startActivity(Intent.createChooser(intent, "共有"))
+                else -> Toast.makeText(this, "先に保存してください", Toast.LENGTH_SHORT).show()
             }
-            else -> Toast.makeText(this, "先に保存してください", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun openWithOtherCurrent() {
-        val f = file
-        val u = uri
-        when {
-            f != null -> ViewerUtil.openWithOther(this, f)
-            u != null -> {
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(u, "text/plain")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        confirmDirtyBefore("未保存の変更があります。保存してから開きますか？", "保存して開く", "そのまま開く") {
+            val f = file
+            val u = uri
+            when {
+                f != null -> ViewerUtil.openWithOther(this, f)
+                u != null -> {
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(u, "text/plain")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(intent, "他のアプリで開く"))
                 }
-                startActivity(Intent.createChooser(intent, "他のアプリで開く"))
+                else -> Toast.makeText(this, "先に保存してください", Toast.LENGTH_SHORT).show()
             }
-            else -> Toast.makeText(this, "先に保存してください", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -721,6 +951,11 @@ class TextEditActivity : AppCompatActivity() {
         editor.requestFocus()
     }
 
+    // Undo/Redoで保存時点に戻ることがあるため、そのときだけ正確に変更有無を再計算する（長さ→内容の順）
+    private fun recomputeDirty() {
+        dirtyFlag = editor.text.length != original.length || editor.text.toString() != original
+    }
+
     private fun undo() {
         if (undoStack.isEmpty()) return
         val e = undoStack.removeLast()
@@ -728,6 +963,8 @@ class TextEditActivity : AppCompatActivity() {
         editor.text.replace(e.start, e.start + e.inserted.length, e.removed)
         applyingHistory = false
         redoStack.addLast(e)
+        recomputeDirty()
+        updateInfo()
         editor.setSelection(e.selBefore.coerceIn(0, editor.text.length))
     }
 
@@ -738,38 +975,43 @@ class TextEditActivity : AppCompatActivity() {
         editor.text.replace(e.start, e.start + e.removed.length, e.inserted)
         applyingHistory = false
         undoStack.addLast(e)
+        recomputeDirty()
+        updateInfo()
         editor.setSelection((e.start + e.inserted.length).coerceIn(0, editor.text.length))
     }
 
     // ---------- その他 ----------
 
-    private fun isDirty(): Boolean = editor.text.toString() != original
+    private fun isDirty(): Boolean = dirtyFlag
 
     private fun charsetLabel(): String = when (charset.name()) {
         "UTF-8" -> "UTF-8"
         "UTF-16LE", "UTF-16BE" -> "UTF-16"
+        "UTF-32LE", "UTF-32BE" -> "UTF-32"
         else -> "Shift_JIS"
     }
 
     private fun updateInfo() {
-        val text = editor.text.toString()
-        val lines = if (text.isEmpty()) 1 else text.count { it == '\n' } + 1
-        infoView.text = "${if (isDirty()) "● 変更あり　" else ""}${text.length}文字 / ${lines}行 / ${charsetLabel()}"
+        // 全文コピーを避け、Editableを直接数える
+        val t = editor.text
+        var lines = 1
+        for (idx in 0 until t.length) {
+            if (t[idx] == '\n') lines++
+        }
+        infoView.text = "${if (isDirty()) "● 変更あり　" else ""}${t.length}文字 / ${lines}行 / ${charsetLabel()}"
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
+    private fun handleBack() {
         if (isDirty()) {
             AlertDialog.Builder(this)
                 .setTitle("保存していない変更があります")
                 .setMessage("変更を保存しますか？")
                 .setPositiveButton("保存する") { _, _ -> save { finish() } }
-                .setNegativeButton("保存しない") { _, _ -> finish() }
+                .setNegativeButton("保存しない") { _, _ -> deleteDraft(); finish() }
                 .setNeutralButton("キャンセル", null)
                 .show()
         } else {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
+            finish()
         }
     }
 }

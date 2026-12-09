@@ -26,10 +26,21 @@ class LineNumberEditText(context: Context) : EditText(context) {
     private val clipRect = Rect()
     private var gutterWidth = 0
     private var gutterDigits = 0
+    private var initialized = false
 
     init {
         numberPaint.textSize = textSize
         updatePadding()
+        initialized = true
+    }
+
+    // 文字サイズ変更時もガター幅を再計算する（桁数変化のときだけでは幅が古いままになる）
+    override fun setTextSize(unit: Int, size: Float) {
+        super.setTextSize(unit, size)
+        if (initialized) {
+            updatePadding()
+            invalidate()
+        }
     }
 
     private fun updatePadding() {
@@ -61,10 +72,19 @@ class LineNumberEditText(context: Context) : EditText(context) {
         val t = text ?: return
         numberPaint.textSize = textSize * 0.85f
         canvas.getClipBounds(clipRect)
-        // 1回の走査で論理行番号を数え、見えている範囲だけ描く（行数²の走査を避ける）
+        // 見えている範囲のレイアウト行だけを対象にする（全行ぶんgetLineBoundsを呼ばない）
+        val padTop = totalPaddingTop
+        val firstLine = layout.getLineForVertical(maxOf(0, clipRect.top - padTop))
+        val lastLine = layout.getLineForVertical(maxOf(0, clipRect.bottom - padTop))
+        // 可視範囲の先頭より前の論理行数を数える（全文コピーはしない）
         var logicalLine = 1
-        val lineCount = layout.lineCount
-        for (i in 0 until lineCount) {
+        val firstStart = layout.getLineStart(firstLine)
+        var idx = 0
+        while (idx < firstStart) {
+            if (t[idx] == '\n') logicalLine++
+            idx++
+        }
+        for (i in firstLine..lastLine) {
             val lineStart = layout.getLineStart(i)
             val isLogicalStart = i == 0 || (lineStart > 0 && t.getOrNull(lineStart - 1) == '\n')
             if (isLogicalStart) {
