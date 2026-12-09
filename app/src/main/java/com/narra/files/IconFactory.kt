@@ -39,7 +39,13 @@ object IconFactory {
             "playlist" -> drawPlaylist(c, labelOf(ext))
             "apk" -> drawApk(c)
             "exe" -> drawExe(c, labelOf(ext))
-            else -> drawDoc(c, Color.parseColor("#9E9E9E"), labelOf(ext), "unknown")
+            else -> {
+                // その他ファイルのアイコンは他より少し小さく描く（大きく見えるため）
+                c.save()
+                c.scale(0.92f, 0.92f, 96f, 96f)
+                drawDoc(c, Color.parseColor("#9E9E9E"), labelOf(ext), "unknown")
+                c.restore()
+            }
         }
         cache.put(key, bmp)
         return bmp
