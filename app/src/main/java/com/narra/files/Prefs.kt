@@ -58,6 +58,20 @@ class Prefs(context: Context) {
         return if (raw.isEmpty()) emptyList() else raw.split("\n")
     }
 
+    fun recentFiles(): List<String> {
+        val raw = sp.getString("recent_files", "") ?: ""
+        if (raw.isEmpty()) return emptyList()
+        return raw.split("\n").filter { it.isNotEmpty() }
+    }
+
+    fun pushRecentFile(path: String) {
+        val list = recentFiles().toMutableList()
+        list.remove(path)
+        list.add(0, path)
+        val trimmed = list.take(30)
+        sp.edit().putString("recent_files", trimmed.joinToString("\n")).apply()
+    }
+
     fun pushRecent(path: String) {
         val list = recentFolders().toMutableList()
         list.remove(path)
