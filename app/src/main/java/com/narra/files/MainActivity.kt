@@ -231,7 +231,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyLayoutManager() {
         adapter.gridMode = prefs.gridMode
-        recycler.layoutManager = if (prefs.gridMode) GridLayoutManager(this, 3) else LinearLayoutManager(this)
+        recycler.layoutManager = if (prefs.gridMode) GridLayoutManager(this, 4) else LinearLayoutManager(this)
     }
 
     private fun toggleGrid() {
