@@ -98,7 +98,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(4), dp(8), dp(4))
-            setBackgroundColor(0xFF2E7D5B.toInt())
+            setBackgroundColor(0xFF1565C0.toInt())
         }
         titleView = TextView(this).apply {
             text = "Narra Files"
@@ -198,7 +198,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(6), dp(12), dp(6))
-            setBackgroundColor(0xFF2E7D5B.toInt())
+            setBackgroundColor(0xFF1565C0.toInt())
             visibility = View.GONE
         }
         val pasteLabel = TextView(this).apply {

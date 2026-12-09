@@ -90,66 +90,71 @@ object IconFactory {
 
     private fun docBase(c: Canvas, bandColor: Int, label: String) {
         val body = Path().apply {
-            moveTo(38f, 18f); lineTo(122f, 18f); lineTo(154f, 50f); lineTo(154f, 174f); lineTo(38f, 174f); close()
+            moveTo(28f, 10f); lineTo(124f, 10f); lineTo(164f, 50f); lineTo(164f, 182f); lineTo(28f, 182f); close()
         }
-        c.drawPath(body, paint(Color.WHITE))
-        c.drawPath(body, paint(Color.parseColor("#B0BEC5"), Paint.Style.STROKE).apply { strokeWidth = 3f })
-        val fold = Path().apply { moveTo(122f, 18f); lineTo(154f, 50f); lineTo(122f, 50f); close() }
-        c.drawPath(fold, paint(Color.parseColor("#ECEFF1")))
-        // 下部バンド＋ラベル
+        c.drawPath(body, paint(Color.parseColor("#40000000")).apply { alpha = 60 })
+        val body2 = Path().apply {
+            moveTo(28f, 8f); lineTo(124f, 8f); lineTo(164f, 48f); lineTo(164f, 180f); lineTo(28f, 180f); close()
+        }
+        c.drawPath(body2, paint(Color.WHITE))
+        c.drawPath(body2, paint(Color.parseColor("#78909C"), Paint.Style.STROKE).apply { strokeWidth = 5f })
+        val fold = Path().apply { moveTo(124f, 8f); lineTo(164f, 48f); lineTo(124f, 48f); close() }
+        c.drawPath(fold, paint(Color.parseColor("#CFD8DC")))
+        // 下部バンド＋ラベル（太く・大きく）
         c.save()
-        c.clipPath(body)
-        c.drawRect(38f, 138f, 154f, 174f, paint(bandColor))
+        c.clipPath(body2)
+        c.drawRect(28f, 128f, 164f, 180f, paint(bandColor))
         c.restore()
-        c.drawText(label, 96f, 166f, textPaint(Color.WHITE, if (label.length > 3) 24f else 28f))
+        c.drawText(label, 96f, 170f, textPaint(Color.WHITE, if (label.length > 3) 34f else 40f))
     }
 
     private fun drawFolder(c: Canvas) {
         // 背面（タブ）
         val back = Path().apply {
-            moveTo(14f, 150f); lineTo(14f, 52f); lineTo(78f, 52f); lineTo(94f, 70f); lineTo(178f, 70f); lineTo(178f, 150f); close()
+            moveTo(6f, 162f); lineTo(6f, 44f); lineTo(80f, 44f); lineTo(98f, 64f); lineTo(186f, 64f); lineTo(186f, 162f); close()
         }
-        c.drawPath(back, paint(Color.parseColor("#E8A33D")))
+        c.drawPath(back, paint(Color.parseColor("#1565C0")))
         // 前面
         val front = Path().apply {
-            moveTo(14f, 150f); lineTo(22f, 84f); lineTo(178f, 84f); lineTo(170f, 150f); close()
+            moveTo(6f, 162f); lineTo(16f, 82f); lineTo(186f, 82f); lineTo(176f, 162f); close()
         }
-        c.drawPath(front, paint(Color.parseColor("#F7C948")))
-        c.drawPath(front, paint(Color.parseColor("#D9930D"), Paint.Style.STROKE).apply { strokeWidth = 3f })
-        c.drawLine(22f, 84f, 178f, 84f, paint(Color.parseColor("#FFE082"), Paint.Style.STROKE).apply { strokeWidth = 4f })
+        c.drawPath(front, paint(Color.parseColor("#42A5F5")))
+        c.drawPath(front, paint(Color.parseColor("#0D47A1"), Paint.Style.STROKE).apply { strokeWidth = 5f })
+        c.drawLine(16f, 82f, 186f, 82f, paint(Color.parseColor("#BBDEFB"), Paint.Style.STROKE).apply { strokeWidth = 6f })
     }
 
     private fun drawArchive(c: Canvas, label: String) {
         // 箱（段ボール風＋テープ）
-        rr(c, 26f, 44f, 166f, 158f, 8f, paint(Color.parseColor("#F2B544")))
-        rr(c, 26f, 44f, 166f, 158f, 8f, paint(Color.parseColor("#C97B1E"), Paint.Style.STROKE).apply { strokeWidth = 4f })
-        c.drawRect(86f, 44f, 106f, 158f, paint(Color.parseColor("#C97B1E")))
-        c.drawRect(26f, 44f, 166f, 62f, paint(Color.parseColor("#E8A33D")))
-        // ラベル
-        rr(c, 52f, 108f, 140f, 146f, 6f, paint(Color.WHITE))
-        c.drawText(label, 96f, 136f, textPaint(Color.parseColor("#6D4C00"), if (label.length > 3) 24f else 28f))
+        rr(c, 14f, 36f, 178f, 166f, 8f, paint(Color.parseColor("#F2B544")))
+        rr(c, 14f, 36f, 178f, 166f, 8f, paint(Color.parseColor("#B26A00"), Paint.Style.STROKE).apply { strokeWidth = 6f })
+        c.drawRect(84f, 36f, 108f, 166f, paint(Color.parseColor("#C97B1E")))
+        c.drawRect(14f, 36f, 178f, 58f, paint(Color.parseColor("#E8A33D")))
+        // ラベル（大きく）
+        rr(c, 44f, 104f, 148f, 154f, 8f, paint(Color.WHITE))
+        rr(c, 44f, 104f, 148f, 154f, 8f, paint(Color.parseColor("#B26A00"), Paint.Style.STROKE).apply { strokeWidth = 4f })
+        c.drawText(label, 96f, 142f, textPaint(Color.parseColor("#6D4C00"), if (label.length > 3) 34f else 40f))
     }
 
     private fun drawDoc(c: Canvas, bandColor: Int, label: String, glyph: String) {
         docBase(c, bandColor, label)
         when (glyph) {
             "pdf" -> {
-                c.drawText("PDF", 96f, 92f, textPaint(Color.parseColor("#C62828"), 34f))
+                c.drawText("PDF", 96f, 96f, textPaint(Color.parseColor("#C62828"), 42f))
                 lines(c, 3, 104f)
             }
             "sheet" -> {
-                c.drawText("X", 96f, 92f, textPaint(Color.parseColor("#2E7D32"), 44f))
+                c.drawText("X", 96f, 100f, textPaint(Color.parseColor("#2E7D32"), 58f))
                 grid(c)
             }
             "word" -> {
-                c.drawText("W", 96f, 92f, textPaint(Color.parseColor("#1565C0"), 44f))
+                c.drawText("W", 96f, 100f, textPaint(Color.parseColor("#1565C0"), 58f))
                 lines(c, 3, 104f)
             }
             "ppt" -> {
-                c.drawText("P", 96f, 92f, textPaint(Color.parseColor("#E65100"), 44f))
+                c.drawText("P", 96f, 100f, textPaint(Color.parseColor("#E65100"), 58f))
                 lines(c, 3, 104f)
             }
-            "unknown" -> c.drawText("?", 96f, 108f, textPaint(Color.parseColor("#9E9E9E"), 64f))
+            "unknown" -> c.drawText("?", 96f, 116f, textPaint(Color.parseColor("#757575"), 84f))
             else -> lines(c, 5, 52f)
         }
     }
@@ -172,40 +177,40 @@ object IconFactory {
     }
 
     private fun drawCode(c: Canvas, label: String) {
-        rr(c, 38f, 18f, 154f, 174f, 10f, paint(Color.parseColor("#263238")))
-        c.drawText("</>", 96f, 104f, textPaint(Color.parseColor("#80DEEA"), 40f))
-        c.drawRect(38f, 138f, 154f, 174f, paint(Color.parseColor("#00838F")))
-        c.drawText(label, 96f, 166f, textPaint(Color.WHITE, if (label.length > 3) 24f else 28f))
+        rr(c, 28f, 10f, 164f, 182f, 12f, paint(Color.parseColor("#263238")))
+        c.drawText("</>", 96f, 110f, textPaint(Color.parseColor("#80DEEA"), 52f))
+        c.drawRect(28f, 128f, 164f, 182f, paint(Color.parseColor("#00838F")))
+        c.drawText(label, 96f, 170f, textPaint(Color.WHITE, if (label.length > 3) 34f else 40f))
     }
 
     private fun drawImage(c: Canvas, label: String) {
-        rr(c, 24f, 34f, 168f, 150f, 10f, paint(Color.parseColor("#E1F5FE")))
-        rr(c, 24f, 34f, 168f, 150f, 10f, paint(Color.parseColor("#81D4FA"), Paint.Style.STROKE).apply { strokeWidth = 4f })
-        c.drawCircle(62f, 68f, 14f, paint(Color.parseColor("#F7C948")))
-        val m1 = Path().apply { moveTo(24f, 150f); lineTo(78f, 88f); lineTo(120f, 150f); close() }
-        c.drawPath(m1, paint(Color.parseColor("#2E7D5B")))
-        val m2 = Path().apply { moveTo(92f, 150f); lineTo(134f, 104f); lineTo(168f, 150f); close() }
-        c.drawPath(m2, paint(Color.parseColor("#66BB6A")))
-        rr(c, 24f, 150f, 168f, 176f, 8f, paint(Color.parseColor("#0288D1")))
-        c.drawText(label, 96f, 171f, textPaint(Color.WHITE, if (label.length > 3) 22f else 26f))
+        rr(c, 14f, 26f, 178f, 146f, 12f, paint(Color.parseColor("#E1F5FE")))
+        rr(c, 14f, 26f, 178f, 146f, 12f, paint(Color.parseColor("#0288D1"), Paint.Style.STROKE).apply { strokeWidth = 6f })
+        c.drawCircle(58f, 64f, 17f, paint(Color.parseColor("#F7C948")))
+        val m1 = Path().apply { moveTo(14f, 146f); lineTo(78f, 82f); lineTo(124f, 146f); close() }
+        c.drawPath(m1, paint(Color.parseColor("#1565C0")))
+        val m2 = Path().apply { moveTo(92f, 146f); lineTo(138f, 100f); lineTo(178f, 146f); close() }
+        c.drawPath(m2, paint(Color.parseColor("#42A5F5")))
+        rr(c, 14f, 146f, 178f, 180f, 10f, paint(Color.parseColor("#0288D1")))
+        c.drawText(label, 96f, 172f, textPaint(Color.WHITE, if (label.length > 3) 30f else 34f))
     }
 
     private fun drawVideo(c: Canvas, label: String) {
-        rr(c, 20f, 40f, 172f, 152f, 10f, paint(Color.parseColor("#263238")))
+        rr(c, 10f, 32f, 182f, 146f, 12f, paint(Color.parseColor("#212121")))
         val hole = paint(Color.WHITE)
         for (i in 0 until 4) {
-            val y = 56f + i * 24f
-            rr(c, 30f, y, 42f, y + 12f, 3f, hole)
-            rr(c, 150f, y, 162f, y + 12f, 3f, hole)
+            val y = 48f + i * 26f
+            rr(c, 20f, y, 34f, y + 14f, 3f, hole)
+            rr(c, 158f, y, 172f, y + 14f, 3f, hole)
         }
-        val play = Path().apply { moveTo(84f, 72f); lineTo(122f, 96f); lineTo(84f, 120f); close() }
+        val play = Path().apply { moveTo(80f, 64f); lineTo(126f, 89f); lineTo(80f, 114f); close() }
         c.drawPath(play, paint(Color.WHITE))
-        rr(c, 20f, 152f, 172f, 178f, 8f, paint(Color.parseColor("#C62828")))
-        c.drawText(label, 96f, 173f, textPaint(Color.WHITE, if (label.length > 3) 22f else 26f))
+        rr(c, 10f, 146f, 182f, 180f, 10f, paint(Color.parseColor("#C62828")))
+        c.drawText(label, 96f, 172f, textPaint(Color.WHITE, if (label.length > 3) 30f else 34f))
     }
 
     private fun drawDisc(c: Canvas) {
-        c.drawCircle(96f, 96f, 78f, paint(Color.parseColor("#212121")))
+        c.drawCircle(96f, 96f, 88f, paint(Color.parseColor("#212121")))
         val groove = paint(Color.parseColor("#424242"), Paint.Style.STROKE).apply { strokeWidth = 3f }
         c.drawCircle(96f, 96f, 62f, groove)
         c.drawCircle(96f, 96f, 50f, groove)
@@ -214,7 +219,7 @@ object IconFactory {
     }
 
     private fun drawPlaylist(c: Canvas, label: String) {
-        rr(c, 30f, 30f, 162f, 162f, 18f, paint(Color.parseColor("#7C5CD6")))
+        rr(c, 18f, 18f, 174f, 174f, 20f, paint(Color.parseColor("#7C5CD6")))
         val p = paint(Color.WHITE)
         rr(c, 52f, 58f, 140f, 68f, 5f, p)
         rr(c, 52f, 82f, 140f, 92f, 5f, p)
@@ -225,7 +230,7 @@ object IconFactory {
     }
 
     private fun drawApk(c: Canvas) {
-        rr(c, 30f, 30f, 162f, 162f, 24f, paint(Color.parseColor("#2E7D5B")))
+        rr(c, 18f, 18f, 174f, 174f, 26f, paint(Color.parseColor("#1565C0")))
         val white = paint(Color.WHITE)
         // 触角
         val ant = paint(Color.WHITE, Paint.Style.STROKE).apply { strokeWidth = 7f; strokeCap = Paint.Cap.ROUND }
@@ -237,19 +242,19 @@ object IconFactory {
         }
         c.drawPath(head, white)
         // 目
-        c.drawCircle(80f, 84f, 6f, paint(Color.parseColor("#2E7D5B")))
-        c.drawCircle(112f, 84f, 6f, paint(Color.parseColor("#2E7D5B")))
+        c.drawCircle(80f, 84f, 6f, paint(Color.parseColor("#1565C0")))
+        c.drawCircle(112f, 84f, 6f, paint(Color.parseColor("#1565C0")))
         // 体
         rr(c, 64f, 102f, 128f, 140f, 8f, white)
     }
 
     private fun drawExe(c: Canvas, label: String) {
-        rr(c, 30f, 36f, 162f, 156f, 8f, paint(Color.WHITE))
-        rr(c, 30f, 36f, 162f, 156f, 8f, paint(Color.parseColor("#90A4AE"), Paint.Style.STROKE).apply { strokeWidth = 4f })
-        c.drawRect(30f, 36f, 162f, 62f, paint(Color.parseColor("#90A4AE")))
-        c.drawCircle(46f, 49f, 5f, paint(Color.WHITE))
-        c.drawCircle(62f, 49f, 5f, paint(Color.WHITE))
-        c.drawCircle(78f, 49f, 5f, paint(Color.WHITE))
-        c.drawText(label, 96f, 118f, textPaint(Color.parseColor("#607D8B"), 30f))
+        rr(c, 18f, 28f, 174f, 164f, 10f, paint(Color.WHITE))
+        rr(c, 18f, 28f, 174f, 164f, 10f, paint(Color.parseColor("#607D8B"), Paint.Style.STROKE).apply { strokeWidth = 6f })
+        c.drawRect(18f, 28f, 174f, 60f, paint(Color.parseColor("#607D8B")))
+        c.drawCircle(38f, 44f, 6f, paint(Color.WHITE))
+        c.drawCircle(56f, 44f, 6f, paint(Color.WHITE))
+        c.drawCircle(74f, 44f, 6f, paint(Color.WHITE))
+        c.drawText(label, 96f, 124f, textPaint(Color.parseColor("#455A64"), 38f))
     }
 }

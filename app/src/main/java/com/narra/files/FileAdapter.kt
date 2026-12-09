@@ -82,7 +82,7 @@ class FileAdapter(
             visibility = View.GONE
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFF2E7D5B.toInt())
+                setColor(0xFF1565C0.toInt())
             }
         }
         tile.addView(icon, FrameLayout.LayoutParams(-1, -1))
@@ -111,9 +111,9 @@ class FileAdapter(
             val col = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(6), dp(10), dp(6), dp(10))
+                setPadding(dp(2), dp(8), dp(2), dp(8))
             }
-            col.addView(tile, LinearLayout.LayoutParams(dp(80), dp(80)))
+            col.addView(tile, LinearLayout.LayoutParams(dp(88), dp(88)))
             name.gravity = Gravity.CENTER
             name.setPadding(0, dp(6), 0, 0)
             col.addView(name, LinearLayout.LayoutParams(-1, -2))
@@ -126,7 +126,7 @@ class FileAdapter(
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(12), dp(8), dp(12), dp(8))
             }
-            row.addView(tile, LinearLayout.LayoutParams(dp(56), dp(56)))
+            row.addView(tile, LinearLayout.LayoutParams(dp(64), dp(64)))
             val texts = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), 0, 0, 0)
@@ -154,7 +154,7 @@ class FileAdapter(
         holder.name.text = file.name
         holder.sub.text = subtitleOf(file)
         holder.check.visibility = if (isSelected) View.VISIBLE else View.GONE
-        holder.root.setBackgroundColor(if (isSelected) 0x332E7D5B else Color.TRANSPARENT)
+        holder.root.setBackgroundColor(if (isSelected) 0x331565C0 else Color.TRANSPARENT)
 
         holder.tile.background = null
         holder.icon.setImageBitmap(IconFactory.icon(holder.itemView.context, file))

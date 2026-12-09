@@ -56,7 +56,7 @@ object Util {
 
     /** 種類ごとのタイル色（ARGB） */
     fun tileColor(file: File): Int {
-        if (file.isDirectory) return 0xFF2E7D5B.toInt()
+        if (file.isDirectory) return 0xFF1565C0.toInt()
         return when {
             isImage(file) -> 0xFF7A4FA3.toInt()
             isVideo(file) -> 0xFFB0413E.toInt()
