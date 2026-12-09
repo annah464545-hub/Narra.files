@@ -113,7 +113,7 @@ class FileAdapter(
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(dp(6), dp(10), dp(6), dp(10))
             }
-            col.addView(tile, LinearLayout.LayoutParams(dp(72), dp(72)))
+            col.addView(tile, LinearLayout.LayoutParams(dp(80), dp(80)))
             name.gravity = Gravity.CENTER
             name.setPadding(0, dp(6), 0, 0)
             col.addView(name, LinearLayout.LayoutParams(-1, -2))
@@ -126,7 +126,7 @@ class FileAdapter(
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(12), dp(8), dp(12), dp(8))
             }
-            row.addView(tile, LinearLayout.LayoutParams(dp(48), dp(48)))
+            row.addView(tile, LinearLayout.LayoutParams(dp(56), dp(56)))
             val texts = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), 0, 0, 0)
@@ -156,40 +156,21 @@ class FileAdapter(
         holder.check.visibility = if (isSelected) View.VISIBLE else View.GONE
         holder.root.setBackgroundColor(if (isSelected) 0x332E7D5B else Color.TRANSPARENT)
 
-        val density = holder.root.context.resources.displayMetrics.density
-        holder.tile.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 10f * density
-            setColor(Util.tileColor(file))
-        }
-        holder.icon.setImageResource(iconResOf(file))
-        val pad = if (file.isDirectory) (4 * density).toInt() else (7 * density).toInt()
-        holder.icon.setPadding(pad, pad, pad, pad)
-        holder.tileText.text = if (file.isDirectory) "" else Util.tileText(file)
+        holder.tile.background = null
+        holder.icon.setImageBitmap(IconFactory.icon(holder.itemView.context, file))
+        holder.icon.setPadding(0, 0, 0, 0)
+        holder.tileText.text = ""
+        holder.tileText.visibility = View.GONE
 
         holder.thumb.visibility = View.GONE
         holder.thumb.setImageBitmap(null)
         holder.thumb.tag = file.absolutePath
-        if (file.isFile && (Util.isImage(file) || Util.isVideo(file))) {
+        if (file.isFile && (Util.isImage(file) || Util.isVideo(file) || Util.extOf(file) == "apk")) {
             loadThumb(file, holder)
         }
 
         holder.root.setOnClickListener { onClick(file) }
         holder.root.setOnLongClickListener { onLongClick(file); true }
-    }
-
-    private fun iconResOf(file: File): Int {
-        if (file.isDirectory) return R.drawable.ic_folder
-        return when {
-            Util.isImage(file) -> R.drawable.ic_image
-            Util.isVideo(file) -> R.drawable.ic_video
-            Util.isAudio(file) -> R.drawable.ic_audio
-            Util.extOf(file) == "apk" -> R.drawable.ic_apk
-            Util.isArchive(file) -> R.drawable.ic_archive
-            Util.extOf(file) == "pdf" -> R.drawable.ic_pdf
-            Util.isText(file) -> R.drawable.ic_text
-            else -> R.drawable.ic_file
-        }
     }
 
     private fun loadThumb(file: File, holder: Holder) {
@@ -208,8 +189,10 @@ class FileAdapter(
                     var sample = 1
                     while (opts.outWidth / sample > 256 || opts.outHeight / sample > 256) sample *= 2
                     BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
-                } else {
+                } else if (Util.isVideo(file)) {
                     ThumbnailUtils.createVideoThumbnail(file, Size(256, 256), null)
+                } else {
+                    apkIcon(holder.itemView.context, file)
                 }
             } catch (e: Exception) {
                 null
@@ -224,6 +207,21 @@ class FileAdapter(
                 }
             }
         }
+    }
+
+    private fun apkIcon(ctx: android.content.Context, file: File): Bitmap? {
+        val pm = ctx.packageManager
+        val info = pm.getPackageArchiveInfo(file.absolutePath, 0) ?: return null
+        val appInfo = info.applicationInfo ?: return null
+        appInfo.sourceDir = file.absolutePath
+        appInfo.publicSourceDir = file.absolutePath
+        val drawable = appInfo.loadIcon(pm)
+        val size = 192
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(canvas)
+        return bmp
     }
 
     override fun getItemCount(): Int = items.size
