@@ -24,6 +24,8 @@ class PdfViewerActivity : AppCompatActivity() {
 
     private lateinit var imageView: ZoomImageView
     private lateinit var pageView: TextView
+    private lateinit var bottomBar: LinearLayout
+    private val hideControls = Runnable { bottomBar.visibility = android.view.View.GONE }
     private var renderer: PdfRenderer? = null
     private var descriptor: ParcelFileDescriptor? = null
     private var pageIndex = 0
@@ -52,6 +54,7 @@ class PdfViewerActivity : AppCompatActivity() {
         root.addView(imageView, FrameLayout.LayoutParams(-1, -1))
 
         val bottom = LinearLayout(this).apply {
+            // 下部が隠れないよう、操作バーはタップで出し入れ＋自動で消える
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setBackgroundColor(0xCC000000.toInt())
@@ -67,6 +70,7 @@ class PdfViewerActivity : AppCompatActivity() {
         bottom.addView(prev)
         bottom.addView(pageView, LinearLayout.LayoutParams(dp(110), -2))
         bottom.addView(next)
+        bottomBar = bottom
         root.addView(bottom, FrameLayout.LayoutParams(-1, -2).apply { gravity = Gravity.BOTTOM })
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
@@ -74,9 +78,20 @@ class PdfViewerActivity : AppCompatActivity() {
             insets
         }
         setContentView(root)
+        ViewerUtil.applyImmersive(this)
+        showControls()
 
-        prev.setOnClickListener { move(-1) }
-        next.setOnClickListener { move(1) }
+        prev.setOnClickListener { move(-1); showControls() }
+        next.setOnClickListener { move(1); showControls() }
+        // 画面タップで操作バーを出し入れする
+        imageView.onTap = {
+            if (bottomBar.visibility == android.view.View.VISIBLE) {
+                handler.removeCallbacks(hideControls)
+                bottomBar.visibility = android.view.View.GONE
+            } else {
+                showControls()
+            }
+        }
         imageView.onSwipeLeft = { move(1) }
         imageView.onSwipeRight = { move(-1) }
         // 拡大が落ち着いたら、その倍率に見合う解像度で描き直す
@@ -101,6 +116,18 @@ class PdfViewerActivity : AppCompatActivity() {
             Toast.makeText(this, "PDFを開けませんでした", Toast.LENGTH_LONG).show()
             finish()
         }
+    }
+
+    // 操作バーを表示し、3秒後に自動で消す
+    private fun showControls() {
+        bottomBar.visibility = android.view.View.VISIBLE
+        handler.removeCallbacks(hideControls)
+        handler.postDelayed(hideControls, 3000)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) ViewerUtil.applyImmersive(this)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -210,6 +237,7 @@ class PdfViewerActivity : AppCompatActivity() {
     override fun onDestroy() {
         renderGeneration++
         handler.removeCallbacks(zoomRerender)
+        handler.removeCallbacks(hideControls)
         renderExecutor.shutdownNow()
         try { renderer?.close() } catch (e: Exception) { }
         try { descriptor?.close() } catch (e: Exception) { }

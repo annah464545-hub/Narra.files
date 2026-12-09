@@ -101,7 +101,18 @@ class ImageViewerActivity : AppCompatActivity() {
         }
 
         setContentView(root)
+        ViewerUtil.applyImmersive(this)
         showCurrent()
+        // 最初だけバーを出し、3秒後に消す（以後はタップで出し入れ）
+        imageView.postDelayed({
+            topBar.visibility = View.GONE
+            bottomBar.visibility = View.GONE
+        }, 3000)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) ViewerUtil.applyImmersive(this)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

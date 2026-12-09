@@ -1091,9 +1091,14 @@ class MainActivity : AppCompatActivity() {
             text = "削除（ゴミ箱へ移動）の前に確認する"
             isChecked = prefs.confirmDelete
         }
+        val autoAdvanceCb = CheckBox(this).apply {
+            text = "再生が終わったら自動で次のファイルへ進む（動画・音声）"
+            isChecked = prefs.autoAdvance
+        }
         layout.addView(hiddenCb)
         layout.addView(dirsFirstCb)
         layout.addView(confirmCb)
+        layout.addView(autoAdvanceCb)
         layout.addView(TextView(this).apply {
             text = "テーマ"
             setPadding(0, dp(12), 0, dp(4))
@@ -1118,6 +1123,7 @@ class MainActivity : AppCompatActivity() {
                 prefs.showHidden = hiddenCb.isChecked
                 prefs.dirsFirst = dirsFirstCb.isChecked
                 prefs.confirmDelete = confirmCb.isChecked
+                prefs.autoAdvance = autoAdvanceCb.isChecked
                 if (screen == Screen.BROWSE) reload()
             }
             .show()
