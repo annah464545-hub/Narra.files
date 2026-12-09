@@ -108,28 +108,28 @@ object IconFactory {
     private fun drawFolder(c: Canvas) {
         // 背面（タブ）
         val back = Path().apply {
-            moveTo(2f, 170f); lineTo(2f, 36f); lineTo(84f, 36f); lineTo(104f, 58f); lineTo(190f, 58f); lineTo(190f, 170f); close()
+            moveTo(2f, 186f); lineTo(2f, 22f); lineTo(84f, 22f); lineTo(104f, 46f); lineTo(190f, 46f); lineTo(190f, 186f); close()
         }
         c.drawPath(back, paint(Color.parseColor("#1565C0")))
         // 前面
         val front = Path().apply {
-            moveTo(2f, 170f); lineTo(14f, 78f); lineTo(190f, 78f); lineTo(178f, 170f); close()
+            moveTo(2f, 186f); lineTo(14f, 66f); lineTo(190f, 66f); lineTo(178f, 186f); close()
         }
         c.drawPath(front, paint(Color.parseColor("#42A5F5")))
         c.drawPath(front, paint(Color.parseColor("#0D47A1"), Paint.Style.STROKE).apply { strokeWidth = 6f })
-        c.drawLine(14f, 78f, 190f, 78f, paint(Color.parseColor("#BBDEFB"), Paint.Style.STROKE).apply { strokeWidth = 7f })
+        c.drawLine(14f, 66f, 190f, 66f, paint(Color.parseColor("#BBDEFB"), Paint.Style.STROKE).apply { strokeWidth = 7f })
     }
 
     private fun drawArchive(c: Canvas, label: String) {
         // 箱（段ボール風＋テープ）
-        rr(c, 4f, 28f, 188f, 174f, 10f, paint(Color.parseColor("#F2B544")))
-        rr(c, 4f, 28f, 188f, 174f, 10f, paint(Color.parseColor("#B26A00"), Paint.Style.STROKE).apply { strokeWidth = 7f })
-        c.drawRect(82f, 28f, 110f, 174f, paint(Color.parseColor("#C97B1E")))
-        c.drawRect(4f, 28f, 188f, 54f, paint(Color.parseColor("#E8A33D")))
+        rr(c, 4f, 8f, 188f, 186f, 10f, paint(Color.parseColor("#F2B544")))
+        rr(c, 4f, 8f, 188f, 186f, 10f, paint(Color.parseColor("#B26A00"), Paint.Style.STROKE).apply { strokeWidth = 7f })
+        c.drawRect(82f, 8f, 110f, 186f, paint(Color.parseColor("#C97B1E")))
+        c.drawRect(4f, 8f, 188f, 38f, paint(Color.parseColor("#E8A33D")))
         // ラベル（大きく）
-        rr(c, 36f, 104f, 156f, 162f, 10f, paint(Color.WHITE))
-        rr(c, 36f, 104f, 156f, 162f, 10f, paint(Color.parseColor("#B26A00"), Paint.Style.STROKE).apply { strokeWidth = 5f })
-        c.drawText(label, 96f, 148f, textPaint(Color.parseColor("#6D4C00"), if (label.length > 3) 40f else 48f))
+        rr(c, 36f, 116f, 156f, 174f, 10f, paint(Color.WHITE))
+        rr(c, 36f, 116f, 156f, 174f, 10f, paint(Color.parseColor("#B26A00"), Paint.Style.STROKE).apply { strokeWidth = 5f })
+        c.drawText(label, 96f, 160f, textPaint(Color.parseColor("#6D4C00"), if (label.length > 3) 40f else 48f))
     }
 
     private fun drawDoc(c: Canvas, bandColor: Int, label: String, glyph: String) {

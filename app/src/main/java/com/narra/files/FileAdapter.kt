@@ -224,8 +224,8 @@ class FileAdapter(
         val size = 192
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(bmp)
-        // 余白を残して自然な大きさで表示する（引き伸ばし防止）
-        val inset = 0
+        // アダプティブアイコンのマスク余白を相殺して、自前アイコンと同じ大きさに見せる
+        val inset = -28
         drawable.setBounds(inset, inset, size - inset, size - inset)
         drawable.draw(canvas)
         return bmp
