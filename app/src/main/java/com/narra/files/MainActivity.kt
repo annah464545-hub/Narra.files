@@ -57,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var panelContent: LinearLayout
     private lateinit var drawerScrim: View
     private lateinit var drawerPanel: LinearLayout
+    private lateinit var drawerScroll: ScrollView
 
     private var screen: Screen = Screen.HOME
     private var currentDir: File? = null
@@ -64,6 +65,10 @@ class MainActivity : AppCompatActivity() {
     private val selection = linkedSetOf<String>()
     private var clipboard: List<File> = emptyList()
     private var clipboardMove: Boolean = false
+    private var categoryTitle: String = ""
+    private var categoryExts: Set<String> = emptySet()
+    private var categoryGen: Int = 0
+    private var panelKind: String = ""
 
     private val workPool = Executors.newSingleThreadExecutor()
 
@@ -111,13 +116,50 @@ class MainActivity : AppCompatActivity() {
         applyTheme()
         super.onCreate(savedInstanceState)
         buildUi()
-        showHome()
+        val savedScreen = savedInstanceState?.getString("screen") ?: ""
+        when (savedScreen) {
+            "BROWSE" -> {
+                val dir = File(savedInstanceState?.getString("dir") ?: "")
+                if (dir.isDirectory) openDir(dir) else showHome()
+            }
+            "CATEGORY" -> {
+                val exts = (savedInstanceState?.getString("catExts") ?: "").split(",").filter { it.isNotEmpty() }.toSet()
+                if (exts.isNotEmpty()) openCategory(savedInstanceState?.getString("catTitle") ?: "カテゴリ", exts) else showHome()
+            }
+            "PANEL" -> when (savedInstanceState?.getString("panelKind")) {
+                "apps" -> showApps()
+                "analyzer" -> showAnalyzer()
+                "cleaner" -> showCleaner()
+                else -> showHome()
+            }
+            "TRASH" -> showTrash()
+            else -> showHome()
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        if (screen == Screen.BROWSE) reload()
-        if (screen == Screen.HOME) buildHome()
+        when (screen) {
+            Screen.BROWSE -> reload()
+            Screen.HOME -> buildHome()
+            Screen.CATEGORY, Screen.SEARCH -> refreshAfterListOp()
+            Screen.PANEL -> when (panelKind) {
+                "apps" -> showApps()
+                "analyzer" -> showAnalyzer()
+                "cleaner" -> showCleaner()
+                else -> { }
+            }
+            else -> { }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("screen", screen.name)
+        outState.putString("dir", currentDir?.absolutePath ?: "")
+        outState.putString("catTitle", categoryTitle)
+        outState.putString("catExts", categoryExts.joinToString(","))
+        outState.putString("panelKind", panelKind)
     }
 
     private fun applyTheme() {
@@ -143,15 +185,19 @@ class MainActivity : AppCompatActivity() {
         titleView = TextView(this).apply {
             text = "Narra Files"
             setTextColor(Color.WHITE)
-            textSize = 18f
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            textSize = 16f
+            setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         val drawerBtn = Button(this).apply {
             text = "☰"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
-            textSize = 18f
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            textSize = 17f
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(dp(6), dp(2), dp(6), dp(2))
             setOnClickListener { openDrawer() }
         }
         topBar.addView(drawerBtn)
@@ -161,14 +207,18 @@ class MainActivity : AppCompatActivity() {
                 text = label
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.TRANSPARENT)
-                textSize = 13f
-                setPadding(dp(6), dp(6), dp(6), dp(6))
+                textSize = 12f
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(6), dp(2), dp(6), dp(2))
                 setOnClickListener { action() }
             }
             topBar.addView(b)
             return b
         }
-        topBtn("検索") { if (screen == Screen.BROWSE) showSearchDialog() else toast("フォルダを開いてから検索してください") }
+        topBtn("検索") { if (screen == Screen.BROWSE) showSearchDialog() else showGlobalSearchDialog() }
         topBtn("表示") { toggleGrid() }
         topBtn("メニュー") { showMainMenu() }
         root.addView(topBar, LinearLayout.LayoutParams(-1, -2))
@@ -293,8 +343,16 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(if (isDarkTheme()) 0xFF1E1E1E.toInt() else Color.WHITE)
             visibility = View.GONE
         }
-        val drawerScroll = ScrollView(this).apply { addView(drawerPanel) }
+        drawerScroll = ScrollView(this).apply {
+            addView(drawerPanel)
+            visibility = View.GONE
+        }
         outer.addView(drawerScroll, FrameLayout.LayoutParams(dp(280), -1))
+        ViewCompat.setOnApplyWindowInsetsListener(drawerScroll) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(0, bars.top, 0, bars.bottom)
+            insets
+        }
         buildDrawer()
         setContentView(outer)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
@@ -388,28 +446,153 @@ class MainActivity : AppCompatActivity() {
             setColor(if (isDarkTheme()) 0xFF2A2A2A.toInt() else 0xFFF0F3F8.toInt())
         }
 
-    private fun circleIcon(glyph: String, color: Int, sizeDp: Int): TextView = TextView(this).apply {
-        text = glyph
-        textSize = (sizeDp / 2.6f)
-        setTextColor(Color.WHITE)
-        gravity = Gravity.CENTER
+    private class PictoView(context: android.content.Context, private val type: String) : View(context) {
+        private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val stroke = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = android.graphics.Paint.Style.STROKE
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val u = w / 100f
+            stroke.strokeWidth = 7f * u
+            fun path(block: android.graphics.Path.() -> Unit): android.graphics.Path =
+                android.graphics.Path().apply(block)
+            when (type) {
+                "photo" -> {
+                    canvas.drawCircle(68f * u, 32f * u, 11f * u, fill)
+                    canvas.drawPath(path {
+                        moveTo(12f * u, 82f * u); lineTo(42f * u, 46f * u); lineTo(60f * u, 66f * u)
+                        lineTo(72f * u, 54f * u); lineTo(90f * u, 82f * u); close()
+                    }, fill)
+                }
+                "film" -> {
+                    canvas.drawRoundRect(android.graphics.RectF(14f * u, 20f * u, 86f * u, 80f * u), 10f * u, 10f * u, stroke)
+                    canvas.drawPath(path {
+                        moveTo(42f * u, 34f * u); lineTo(68f * u, 50f * u); lineTo(42f * u, 66f * u); close()
+                    }, fill)
+                }
+                "doc" -> {
+                    canvas.drawPath(path {
+                        moveTo(28f * u, 14f * u); lineTo(58f * u, 14f * u); lineTo(74f * u, 30f * u)
+                        lineTo(74f * u, 86f * u); lineTo(28f * u, 86f * u); close()
+                    }, stroke)
+                    canvas.drawLine(38f * u, 46f * u, 64f * u, 46f * u, stroke)
+                    canvas.drawLine(38f * u, 60f * u, 64f * u, 60f * u, stroke)
+                    canvas.drawLine(38f * u, 74f * u, 56f * u, 74f * u, stroke)
+                }
+                "music" -> {
+                    canvas.drawOval(android.graphics.RectF(24f * u, 62f * u, 50f * u, 82f * u), fill)
+                    canvas.drawRect(46f * u, 20f * u, 53f * u, 72f * u, fill)
+                    canvas.drawPath(path {
+                        moveTo(46f * u, 20f * u); lineTo(78f * u, 28f * u); lineTo(78f * u, 44f * u); lineTo(46f * u, 36f * u); close()
+                    }, fill)
+                }
+                "apps" -> {
+                    listOf(18f to 18f, 54f to 18f, 18f to 54f, 54f to 54f).forEach { (x, y) ->
+                        canvas.drawRoundRect(android.graphics.RectF(x * u, y * u, (x + 28f) * u, (y + 28f) * u), 6f * u, 6f * u, fill)
+                    }
+                }
+                "sparkle" -> {
+                    canvas.drawPath(path {
+                        moveTo(50f * u, 10f * u); lineTo(60f * u, 40f * u); lineTo(90f * u, 50f * u)
+                        lineTo(60f * u, 60f * u); lineTo(50f * u, 90f * u); lineTo(40f * u, 60f * u)
+                        lineTo(10f * u, 50f * u); lineTo(40f * u, 40f * u); close()
+                    }, fill)
+                }
+                "zip" -> {
+                    canvas.drawRoundRect(android.graphics.RectF(22f * u, 14f * u, 78f * u, 86f * u), 8f * u, 8f * u, stroke)
+                    var y = 24f
+                    while (y < 66f) {
+                        canvas.drawRect(45f * u, y * u, 55f * u, (y + 6f) * u, fill)
+                        y += 12f
+                    }
+                    canvas.drawRect(46f * u, 68f * u, 54f * u, 80f * u, fill)
+                }
+                "pencil" -> {
+                    canvas.drawPath(path {
+                        moveTo(64f * u, 14f * u); lineTo(86f * u, 36f * u); lineTo(36f * u, 86f * u)
+                        lineTo(16f * u, 90f * u); lineTo(20f * u, 70f * u); close()
+                    }, fill)
+                }
+                "trash" -> {
+                    canvas.drawRect(16f * u, 24f * u, 84f * u, 32f * u, fill)
+                    canvas.drawRect(40f * u, 14f * u, 60f * u, 24f * u, fill)
+                    canvas.drawPath(path {
+                        moveTo(24f * u, 36f * u); lineTo(76f * u, 36f * u); lineTo(70f * u, 86f * u); lineTo(30f * u, 86f * u); close()
+                    }, fill)
+                }
+                "download" -> {
+                    canvas.drawPath(path {
+                        moveTo(42f * u, 14f * u); lineTo(58f * u, 14f * u); lineTo(58f * u, 52f * u)
+                        lineTo(74f * u, 52f * u); lineTo(50f * u, 76f * u); lineTo(26f * u, 52f * u)
+                        lineTo(42f * u, 52f * u); close()
+                    }, fill)
+                    canvas.drawRect(18f * u, 82f * u, 82f * u, 89f * u, fill)
+                }
+                "star" -> {
+                    canvas.drawPath(path {
+                        moveTo(50f * u, 12f * u); lineTo(62f * u, 40f * u); lineTo(92f * u, 42f * u)
+                        lineTo(68f * u, 60f * u); lineTo(76f * u, 88f * u); lineTo(50f * u, 72f * u)
+                        lineTo(24f * u, 88f * u); lineTo(32f * u, 60f * u); lineTo(8f * u, 42f * u)
+                        lineTo(38f * u, 40f * u); close()
+                    }, fill)
+                }
+                "clock" -> {
+                    canvas.drawCircle(50f * u, 50f * u, 36f * u, stroke)
+                    canvas.drawLine(50f * u, 50f * u, 50f * u, 28f * u, stroke)
+                    canvas.drawLine(50f * u, 50f * u, 66f * u, 58f * u, stroke)
+                }
+                "search" -> {
+                    canvas.drawCircle(42f * u, 42f * u, 26f * u, stroke)
+                    canvas.drawLine(62f * u, 62f * u, 86f * u, 86f * u, stroke)
+                }
+                "pie" -> {
+                    canvas.drawCircle(50f * u, 50f * u, 36f * u, stroke)
+                    canvas.drawPath(path {
+                        moveTo(50f * u, 50f * u); lineTo(50f * u, 14f * u)
+                        arcTo(android.graphics.RectF(14f * u, 14f * u, 86f * u, 86f * u), -90f, 100f)
+                        close()
+                    }, fill)
+                }
+                "sliders" -> {
+                    canvas.drawLine(16f * u, 30f * u, 84f * u, 30f * u, stroke)
+                    canvas.drawLine(16f * u, 50f * u, 84f * u, 50f * u, stroke)
+                    canvas.drawLine(16f * u, 70f * u, 84f * u, 70f * u, stroke)
+                    canvas.drawCircle(62f * u, 30f * u, 8f * u, fill)
+                    canvas.drawCircle(34f * u, 50f * u, 8f * u, fill)
+                    canvas.drawCircle(54f * u, 70f * u, 8f * u, fill)
+                }
+                else -> canvas.drawCircle(50f * u, 50f * u, 30f * u, fill)
+            }
+        }
+    }
+
+    private fun circleIcon(type: String, color: Int, sizeDp: Int): FrameLayout = FrameLayout(this).apply {
         background = android.graphics.drawable.GradientDrawable().apply {
             shape = android.graphics.drawable.GradientDrawable.OVAL
             setColor(color)
         }
         layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        val inner = (sizeDp * 0.62f).toInt()
+        addView(PictoView(context, type), FrameLayout.LayoutParams(dp(inner), dp(inner), Gravity.CENTER))
     }
 
-    private fun squareIcon(glyph: String, color: Int, sizeDp: Int): TextView = TextView(this).apply {
-        text = glyph
-        textSize = (sizeDp / 2.6f)
-        setTextColor(Color.WHITE)
-        gravity = Gravity.CENTER
+    private fun squareIcon(type: String, color: Int, sizeDp: Int): FrameLayout = FrameLayout(this).apply {
         background = android.graphics.drawable.GradientDrawable().apply {
             cornerRadius = dp(10).toFloat()
             setColor(color)
         }
         layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        val inner = (sizeDp * 0.62f).toInt()
+        addView(PictoView(context, type), FrameLayout.LayoutParams(dp(inner), dp(inner), Gravity.CENTER))
     }
 
     private fun iconCell(icon: View, label: String, action: () -> Unit): LinearLayout =
@@ -455,11 +638,11 @@ class MainActivity : AppCompatActivity() {
         // カテゴリ（写真・映画・ドキュメント・音楽・アプリ）
         val catRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val cats = listOf(
-            Triple("写", "写真", 0xFFF5A623.toInt()),
-            Triple("映", "映画", 0xFFB04FD8.toInt()),
-            Triple("文", "ドキュメント", 0xFF3E8FE0.toInt()),
-            Triple("音", "音楽", 0xFFE0526E.toInt()),
-            Triple("ア", "アプリ", 0xFF2BB3A3.toInt())
+            Triple("photo", "写真", 0xFFF5A623.toInt()),
+            Triple("film", "映画", 0xFFB04FD8.toInt()),
+            Triple("doc", "ドキュメント", 0xFF3E8FE0.toInt()),
+            Triple("music", "音楽", 0xFFE0526E.toInt()),
+            Triple("apps", "アプリ", 0xFF2BB3A3.toInt())
         )
         cats.forEach { (glyph, label, color) ->
             val cell = iconCell(circleIcon(glyph, color, 52), label) {
@@ -515,7 +698,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener { showAnalyzer() }
         }
-        analyzerCard.addView(circleIcon("析", 0xFF3E8FE0.toInt(), 48))
+        analyzerCard.addView(circleIcon("pie", 0xFF3E8FE0.toInt(), 48))
         val aTexts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), 0, 0, 0)
@@ -540,18 +723,18 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
         val tools: List<Triple<String, String, () -> Unit>> = listOf(
-            Triple("掃", "クリーナー") { showCleaner() },
-            Triple("雲", "クラウド") { toast("クラウド連携は今後対応予定です") },
-            Triple("圧", "圧縮済み") { openCategory("圧縮済み", ARCHIVE_EXTS) },
-            Triple("送", "センダー") { toast("センダー（Wi-Fi送信）は今後対応予定です") },
-            Triple("編", "テキストエディタ") { openTextEditorFromMenu() },
-            Triple("網", "ネットワーク") { toast("ネットワーク（LAN/FTP）は今後対応予定です") },
-            Triple("箱", "ごみ箱") { showTrash() },
-            Triple("下", "ダウンロード") { openDir(File(Environment.getExternalStorageDirectory(), "Download")) },
-            Triple("P", "PCのファイル") { toast("PC連携は今後対応予定です") },
-            Triple("全", "すべてのツール") { showMainMenu() }
+            Triple("sparkle", "クリーナー") { showCleaner() },
+            Triple("zip", "圧縮済み") { openCategory("圧縮済み", ARCHIVE_EXTS) },
+            Triple("pencil", "テキストエディタ") { openTextEditorFromMenu() },
+            Triple("trash", "ごみ箱") { showTrash() },
+            Triple("download", "ダウンロード") { openDir(File(Environment.getExternalStorageDirectory(), "Download")) },
+            Triple("star", "ブックマーク") { showBookmarks() },
+            Triple("clock", "最近のファイル") { showRecents() },
+            Triple("search", "検索") { showGlobalSearchDialog() },
+            Triple("pie", "領域分析") { showAnalyzer() },
+            Triple("sliders", "すべてのツール") { showMainMenu() }
         )
-        val toolColors = listOf(0xFFB08968, 0xFF2BB3A3, 0xFF5B8DEF, 0xFF66BB6A, 0xFF42A5F5, 0xFF26A69A, 0xFF78909C, 0xFF5B8DEF, 0xFF26A69A, 0xFF90A4AE)
+        val toolColors = listOf(0xFFB08968, 0xFF5B8DEF, 0xFF42A5F5, 0xFF78909C, 0xFF5B8DEF, 0xFFF5A623, 0xFF26A69A, 0xFF3E8FE0, 0xFF66BB6A, 0xFF90A4AE)
         tools.chunked(5).forEachIndexed { rowIdx, rowTools ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             rowTools.forEachIndexed { colIdx, (glyph, label, action) ->
@@ -685,11 +868,13 @@ class MainActivity : AppCompatActivity() {
         buildDrawer()
         drawerScrim.visibility = View.VISIBLE
         drawerPanel.visibility = View.VISIBLE
+        drawerScroll.visibility = View.VISIBLE
     }
 
     private fun closeDrawer() {
         drawerScrim.visibility = View.GONE
         drawerPanel.visibility = View.GONE
+        drawerScroll.visibility = View.GONE
     }
 
     private fun openTextEditorFromMenu() {
@@ -710,20 +895,32 @@ class MainActivity : AppCompatActivity() {
         }
         screen = Screen.CATEGORY
         currentDir = null
+        categoryTitle = title
+        categoryExts = exts
+        val gen = ++categoryGen
         clearSelectionInternal()
         titleView.text = title
         homeView.visibility = View.GONE
         panelView.visibility = View.GONE
         recycler.visibility = View.VISIBLE
         pathScroll.visibility = View.GONE
-        val (dialog, update) = showProgress("探しています")
+        val cancel = AtomicBoolean(false)
+        val (dialog, update) = showProgress("探しています") { cancel.set(true) }
         workPool.execute {
             val results = mutableListOf<File>()
-            storageRoots().forEach { root -> scanByExt(root, exts, results, 0) }
+            storageRoots().forEach { root -> scanByExt(root, exts, results, 0, cancel) }
             results.sortByDescending { it.lastModified() }
             val capped = results.take(1000)
             runOnUiThread {
                 dialog.dismiss()
+                if (gen != categoryGen || screen != Screen.CATEGORY) return@runOnUiThread
+                if (cancel.get()) {
+                    toast("キャンセルしました")
+                    showHome()
+                    return@runOnUiThread
+                }
+                titleView.text = if (results.size > capped.size) "$categoryTitle（${results.size}件中${capped.size}件）" else "$categoryTitle（${capped.size}件）"
+                adapter.titleOf = { it.name }
                 adapter.subtitleOf = { f -> "${f.parentFile?.name ?: ""}  ·  ${Util.formatSize(f.length())}" }
                 adapter.items = capped
                 adapter.notifyDataSetChanged()
@@ -735,18 +932,38 @@ class MainActivity : AppCompatActivity() {
         refreshBars()
     }
 
-    private fun scanByExt(dir: File, exts: Set<String>, out: MutableList<File>, depth: Int) {
-        if (depth > 6 || out.size >= 2000) return
+    private fun scanByExt(dir: File, exts: Set<String>, out: MutableList<File>, depth: Int, cancel: AtomicBoolean) {
+        if (depth > 6 || out.size >= 5000 || cancel.get()) return
         val children = dir.listFiles() ?: return
         for (child in children) {
-            if (out.size >= 2000) return
+            if (out.size >= 5000 || cancel.get()) return
             val name = child.name
             if (child.isDirectory) {
-                if (name.startsWith(".") || name == "Android") continue
-                scanByExt(child, exts, out, depth + 1)
+                if (name == ".NarraTrash") continue
+                if (name.startsWith(".") && !prefs.showHidden) continue
+                if (name == "Android") {
+                    // WhatsApp等のメディアは Android/media にあるため、そこだけ探す
+                    val media = File(child, "media")
+                    if (media.isDirectory) scanByExt(media, exts, out, depth + 1, cancel)
+                    continue
+                }
+                scanByExt(child, exts, out, depth + 1, cancel)
             } else if (Util.extOf(child) in exts) {
                 out.add(child)
             }
+        }
+    }
+
+    /** 削除・名前変更などの後、いまの画面の一覧を正しく保つ */
+    private fun refreshAfterListOp() {
+        when (screen) {
+            Screen.BROWSE -> reload()
+            Screen.CATEGORY, Screen.SEARCH -> {
+                adapter.items = adapter.items.filter { it.exists() }
+                adapter.notifyDataSetChanged()
+                emptyView.visibility = if (adapter.items.isEmpty()) View.VISIBLE else View.GONE
+            }
+            else -> { }
         }
     }
 
@@ -765,34 +982,50 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showApps() {
-        if (!hasStorageAccess()) {
-            toastLong("先にファイルへのアクセス許可が必要です")
-            requestStorageAccess()
-            return
-        }
+        panelKind = "apps"
         showPanel("アプリ")
         val (dialog, update) = showProgress("読み込んでいます")
         workPool.execute {
             val pm = packageManager
-            val apps = pm.getInstalledApplications(0)
-                .filter { (it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0 }
-                .sortedBy { pm.getApplicationLabel(it).toString().lowercase() }
+            // 名前・アイコン・サイズ・バージョンは裏側で用意して、画面側は並べるだけにする
+            data class AppRow(
+                val app: android.content.pm.ApplicationInfo,
+                val label: String,
+                val icon: android.graphics.drawable.Drawable?,
+                val size: Long,
+                val version: String
+            )
+            val rows = pm.getInstalledApplications(0)
+                .filter {
+                    val isSystem = (it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                    val isUpdatedSystem = (it.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+                    !isSystem || isUpdatedSystem
+                }
+                .map { app ->
+                    val label = pm.getApplicationLabel(app).toString()
+                    val icon = try { pm.getApplicationIcon(app) } catch (e: Exception) { null }
+                    var size = try { File(app.sourceDir).length() } catch (e: Exception) { 0L }
+                    app.splitSourceDirs?.forEach { size += try { File(it).length() } catch (e: Exception) { 0L } }
+                    val version = try { pm.getPackageInfo(app.packageName, 0).versionName ?: "" } catch (e: Exception) { "" }
+                    AppRow(app, label, icon, size, version)
+                }
+                .sortedBy { it.label.lowercase() }
             runOnUiThread {
                 dialog.dismiss()
+                if (screen != Screen.PANEL || panelKind != "apps") return@runOnUiThread
                 panelContent.addView(TextView(this).apply {
-                    text = "${apps.size} 個のアプリ"
+                    text = "${rows.size} 個のアプリ"
                     textSize = 13f
                     setPadding(0, 0, 0, dp(8))
                 })
-                apps.forEach { app ->
-                    val label = pm.getApplicationLabel(app).toString()
+                rows.forEach { r ->
                     val row = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
                         setPadding(dp(4), dp(6), dp(4), dp(6))
                     }
                     val iconView = ImageView(this).apply {
-                        try { setImageDrawable(pm.getApplicationIcon(app)) } catch (e: Exception) { }
+                        if (r.icon != null) setImageDrawable(r.icon)
                         layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
                     }
                     row.addView(iconView)
@@ -800,22 +1033,21 @@ class MainActivity : AppCompatActivity() {
                         orientation = LinearLayout.VERTICAL
                         setPadding(dp(10), 0, 0, 0)
                     }
-                    texts.addView(TextView(this).apply { text = label; textSize = 14f; maxLines = 1 })
-                    val apkSize = try { File(app.sourceDir).length() } catch (e: Exception) { 0L }
+                    texts.addView(TextView(this).apply { text = r.label; textSize = 14f; maxLines = 1 })
                     texts.addView(TextView(this).apply {
-                        text = "${app.packageName}  ·  ${Util.formatSize(apkSize)}"
+                        text = "${r.app.packageName}  ·  ${Util.formatSize(r.size)}" + if (r.version.isNotEmpty()) "  ·  v${r.version}" else ""
                         textSize = 12f
                         maxLines = 1
                     })
                     row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-                    row.setOnClickListener { showAppMenu(app, label) }
+                    row.setOnClickListener { showAppMenu(r.app, r.label, r.version) }
                     panelContent.addView(row)
                 }
             }
         }
     }
 
-    private fun showAppMenu(app: android.content.pm.ApplicationInfo, label: String) {
+    private fun showAppMenu(app: android.content.pm.ApplicationInfo, label: String, version: String) {
         AlertDialog.Builder(this)
             .setTitle(label)
             .setItems(arrayOf("開く", "アプリ情報", "APKをバックアップ", "アンインストール")) { _, which ->
@@ -830,7 +1062,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         startActivity(intent)
                     }
-                    2 -> backupApk(app, label)
+                    2 -> backupApk(app, label, version)
                     3 -> {
                         val intent = Intent(Intent.ACTION_DELETE).apply {
                             data = Uri.parse("package:${app.packageName}")
@@ -842,16 +1074,38 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun backupApk(app: android.content.pm.ApplicationInfo, label: String) {
+    private fun backupApk(app: android.content.pm.ApplicationInfo, label: String, version: String) {
+        if (!hasStorageAccess()) {
+            toastLong("先にファイルへのアクセス許可が必要です")
+            requestStorageAccess()
+            return
+        }
         val (dialog, update) = showProgress("バックアップ中")
         workPool.execute {
             val dir = File(Environment.getExternalStorageDirectory(), "Download/NarraBackup")
             dir.mkdirs()
-            val dest = Util.uniqueName(dir, label.replace(Regex("[^\\w -]"), "_") + ".apk")
-            val ok = FileOps.copyRaw(File(app.sourceDir), dest, update, java.util.concurrent.atomic.AtomicBoolean(false))
+            val safeLabel = label.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_") +
+                if (version.isNotEmpty()) "_v" + version.replace(Regex("[^\\p{L}\\p{N}._-]"), "_") else ""
+            val splits = app.splitSourceDirs?.toList() ?: emptyList()
+            var ok: Boolean
+            var note: String
+            if (splits.isEmpty()) {
+                val dest = Util.uniqueName(dir, safeLabel + ".apk")
+                ok = FileOps.copyRaw(File(app.sourceDir), dest, update, AtomicBoolean(false))
+                note = "Download/NarraBackup に保存しました"
+            } else {
+                // 分割APKのアプリは本体だけではインストールできないため、全部をフォルダに保存する
+                val folder = Util.uniqueName(dir, safeLabel)
+                folder.mkdirs()
+                ok = FileOps.copyRaw(File(app.sourceDir), File(folder, "base.apk"), update, AtomicBoolean(false))
+                splits.forEach { splitPath ->
+                    if (ok) ok = FileOps.copyRaw(File(splitPath), File(folder, File(splitPath).name), update, AtomicBoolean(false))
+                }
+                note = "Download/NarraBackup/${folder.name} フォルダに保存しました（分割APKのため全部入りです）"
+            }
             runOnUiThread {
                 dialog.dismiss()
-                toastLong(if (ok) "Download/NarraBackup に保存しました" else "バックアップに失敗しました")
+                toastLong(if (ok) note else "バックアップに失敗しました")
             }
         }
     }
@@ -862,20 +1116,32 @@ class MainActivity : AppCompatActivity() {
             requestStorageAccess()
             return
         }
+        panelKind = "analyzer"
         showPanel("領域分析ツール")
-        val (dialog, update) = showProgress("計算しています")
+        val cancel = AtomicBoolean(false)
+        val (dialog, update) = showProgress("計算しています") { cancel.set(true) }
         workPool.execute {
             val rows = mutableListOf<Pair<File, Long>>()
             storageRoots().forEach { root ->
                 root.listFiles()?.forEach { child ->
-                    if (!child.name.startsWith(".")) rows.add(child to FileOps.sizeOf(child))
+                    if (!cancel.get() && !child.name.startsWith(".")) rows.add(child to FileOps.sizeOf(child))
                 }
+                // ゴミ箱の容量も見えるようにする
+                val trash = File(root, ".NarraTrash")
+                if (!cancel.get() && trash.exists()) rows.add(trash to FileOps.sizeOf(trash))
             }
             rows.sortByDescending { it.second }
             runOnUiThread {
                 dialog.dismiss()
+                if (cancel.get()) {
+                    panelContent.addView(TextView(this).apply {
+                        text = "キャンセルしました"
+                        textSize = 13f
+                    })
+                    return@runOnUiThread
+                }
                 panelContent.addView(TextView(this).apply {
-                    text = "容量の大きい順（タップでフォルダを開きます）"
+                    text = "容量の大きい順（タップでフォルダを開きます）\n※ Android/data など他アプリの専用領域はAndroidの制限で正確に測れません。.NarraTrash はゴミ箱です。"
                     textSize = 13f
                     setPadding(0, 0, 0, dp(8))
                 })
@@ -897,14 +1163,23 @@ class MainActivity : AppCompatActivity() {
             requestStorageAccess()
             return
         }
+        panelKind = "cleaner"
         showPanel("クリーナー")
-        val (dialog, update) = showProgress("調べています")
+        val cancel = AtomicBoolean(false)
+        val (dialog, update) = showProgress("調べています") { cancel.set(true) }
         workPool.execute {
             val junk = mutableListOf<File>()
-            storageRoots().forEach { root -> scanJunk(root, junk, 0) }
+            storageRoots().forEach { root -> scanJunk(root, junk, 0, cancel) }
             val totalSize = junk.sumOf { FileOps.sizeOf(it) }
             runOnUiThread {
                 dialog.dismiss()
+                if (cancel.get()) {
+                    panelContent.addView(TextView(this).apply {
+                        text = "キャンセルしました"
+                        textSize = 13f
+                    })
+                    return@runOnUiThread
+                }
                 panelContent.addView(TextView(this).apply {
                     text = "不要ファイル候補 ${junk.size} 件（合計 ${Util.formatSize(totalSize)}）\n一時ファイル・ログ・空フォルダ・サムネイルキャッシュが対象です。削除はゴミ箱へ移動します。"
                     textSize = 13f
@@ -914,16 +1189,23 @@ class MainActivity : AppCompatActivity() {
                     panelContent.addView(Button(this).apply {
                         text = "すべてゴミ箱へ移動"
                         setOnClickListener {
-                            val (d2, u2) = showProgress("移動中")
-                            workPool.execute {
-                                var okCount = 0
-                                junk.forEach { f -> if (Trash.moveToTrash(this@MainActivity, f, u2)) okCount++ }
-                                runOnUiThread {
-                                    d2.dismiss()
-                                    toast("$okCount 件をゴミ箱へ移動しました")
-                                    showCleaner()
+                            AlertDialog.Builder(this@MainActivity)
+                                .setTitle("ゴミ箱へ移動")
+                                .setMessage("候補 ${junk.size} 件（合計 ${Util.formatSize(totalSize)}）をすべてゴミ箱へ移動しますか？\n一覧には先頭100件だけ表示しています。ゴミ箱から復元できます。")
+                                .setPositiveButton("移動する") { _, _ ->
+                                    val (d2, u2) = showProgress("移動中")
+                                    workPool.execute {
+                                        var okCount = 0
+                                        junk.forEach { f -> if (Trash.moveToTrash(this@MainActivity, f, u2)) okCount++ }
+                                        runOnUiThread {
+                                            d2.dismiss()
+                                            toast("$okCount 件をゴミ箱へ移動しました")
+                                            showCleaner()
+                                        }
+                                    }
                                 }
-                            }
+                                .setNegativeButton("キャンセル", null)
+                                .show()
                         }
                     })
                     junk.take(100).forEach { f ->
@@ -934,15 +1216,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun scanJunk(dir: File, out: MutableList<File>, depth: Int) {
-        if (depth > 5 || out.size >= 500) return
+    private fun scanJunk(dir: File, out: MutableList<File>, depth: Int, cancel: AtomicBoolean) {
+        if (depth > 5 || out.size >= 500 || cancel.get()) return
         val children = dir.listFiles() ?: return
         for (child in children) {
-            if (out.size >= 500) return
+            if (out.size >= 500 || cancel.get()) return
             val name = child.name
             if (child.isDirectory) {
                 if (name == ".thumbnails") {
-                    child.listFiles()?.forEach { out.add(it) }
+                    child.listFiles()?.forEach { if (out.size < 500) out.add(it) }
                     continue
                 }
                 if (name.startsWith(".") || name == "Android") continue
@@ -950,7 +1232,7 @@ class MainActivity : AppCompatActivity() {
                 if (inner != null && inner.isEmpty()) {
                     out.add(child)
                 } else {
-                    scanJunk(child, out, depth + 1)
+                    scanJunk(child, out, depth + 1, cancel)
                 }
             } else {
                 val ext = Util.extOf(child)
@@ -1112,6 +1394,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun openFile(file: File) {
         prefs.pushRecentFile(file.absolutePath)
+        // カテゴリ・検索から開いたら、ビューアーの前後移動もその一覧の順序にする
+        ViewerUtil.overrideSiblings =
+            if (screen == Screen.CATEGORY || screen == Screen.SEARCH) adapter.items.toList() else null
         when {
             Util.isImage(file) -> {
                 val intent = Intent(this, ImageViewerActivity::class.java)
@@ -1289,7 +1574,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     dialog.dismiss()
                     clearSelection()
-                    reload()
+                    refreshAfterListOp()
                     toast("${okCount} 件をゴミ箱へ移動しました")
                 }
             }
@@ -1332,8 +1617,14 @@ class MainActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
                 if (file.renameTo(dest)) {
+                    prefs.replaceRecentFile(file.absolutePath, dest.absolutePath)
                     clearSelection()
-                    reload()
+                    if (screen == Screen.BROWSE) {
+                        reload()
+                    } else {
+                        adapter.items = adapter.items.map { if (it.absolutePath == file.absolutePath) dest else it }
+                        adapter.notifyDataSetChanged()
+                    }
                     toast("名前を変更しました")
                 } else {
                     toastLong("名前変更に失敗しました")
@@ -1345,8 +1636,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun zipSelected() {
         val files = selectedFiles()
-        val dir = currentDir ?: return
         if (files.isEmpty()) return
+        // カテゴリ・検索画面では、選択ファイルのあるフォルダに保存する
+        val dir = currentDir ?: files[0].parentFile
+        if (dir == null) {
+            toast("保存先が決められませんでした")
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle("圧縮形式")
             .setItems(arrayOf("zip", "7z")) { _, which ->
@@ -1369,8 +1665,8 @@ class MainActivity : AppCompatActivity() {
                             runOnUiThread {
                                 dialog.dismiss()
                                 clearSelection()
-                                reload()
-                                toast(if (ok) "圧縮しました: ${zipFile.name}" else "圧縮に失敗しました")
+                                refreshAfterListOp()
+                                toast(if (ok) "圧縮しました: ${zipFile.name}（${dir.name} フォルダ）" else "圧縮に失敗しました")
                             }
                         }
                     }
@@ -1413,7 +1709,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 dialog.dismiss()
                 clearSelection()
-                reload()
+                refreshAfterListOp()
                 toast(if (ok) "解凍しました: ${destDir.name}" else "解凍に失敗しました")
             }
         }
@@ -1451,6 +1747,86 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---------- 検索 ----------
+
+    private fun showGlobalSearchDialog() {
+        if (!hasStorageAccess()) {
+            toastLong("先にファイルへのアクセス許可が必要です")
+            requestStorageAccess()
+            return
+        }
+        val input = EditText(this).apply { hint = "ファイル名の一部" }
+        AlertDialog.Builder(this)
+            .setTitle("すべてのストレージを検索")
+            .setView(input)
+            .setPositiveButton("検索") { _, _ ->
+                val q = input.text.toString().trim()
+                if (q.isNotEmpty()) runGlobalSearch(q)
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun runGlobalSearch(query: String) {
+        searchQuery = query
+        val cancel = AtomicBoolean(false)
+        val (dialog, update) = showProgress("検索中") { cancel.set(true) }
+        val results = mutableListOf<File>()
+        workPool.execute {
+            storageRoots().forEach { root ->
+                if (!cancel.get()) {
+                    FileOps.search(root, query, prefs.showHidden, cancel) { f ->
+                        synchronized(results) { results.add(f) }
+                        update("${results.size} 件見つかりました")
+                    }
+                }
+            }
+            runOnUiThread {
+                dialog.dismiss()
+                screen = Screen.SEARCH
+                panelView.visibility = View.GONE
+                clearSelectionInternal()
+                titleView.text = "検索: $query"
+                homeView.visibility = View.GONE
+                recycler.visibility = View.VISIBLE
+                pathScroll.visibility = View.GONE
+                adapter.titleOf = { it.name }
+                adapter.subtitleOf = { f -> f.absolutePath }
+                adapter.items = results.sortedBy { it.name.lowercase() }
+                adapter.notifyDataSetChanged()
+                emptyView.text = "見つかりませんでした"
+                emptyView.visibility = if (results.isEmpty()) View.VISIBLE else View.GONE
+                refreshBars()
+            }
+        }
+    }
+
+    private fun showBookmarks() {
+        showPanel("ブックマーク")
+        val bookmarks = prefs.bookmarks().map { File(it) }.filter { it.exists() }
+        if (bookmarks.isEmpty()) {
+            panelContent.addView(TextView(this).apply {
+                text = "ブックマークはまだありません。フォルダを開いてメニューから追加できます。"
+                textSize = 13f
+            })
+        } else {
+            bookmarks.forEach { dir -> panelContent.addView(recentRow(dir) { openDir(dir) }) }
+        }
+    }
+
+    private fun showRecents() {
+        showPanel("最近のファイル")
+        val files = prefs.recentFiles().map { File(it) }.filter { it.exists() }
+        val dirs = prefs.recentFolders().map { File(it) }.filter { it.exists() }
+        if (files.isEmpty() && dirs.isEmpty()) {
+            panelContent.addView(TextView(this).apply {
+                text = "最近使ったファイルはまだありません。"
+                textSize = 13f
+            })
+        } else {
+            files.forEach { f -> panelContent.addView(recentRow(f) { openFile(f) }) }
+            dirs.forEach { d -> panelContent.addView(recentRow(d) { openDir(d) }) }
+        }
+    }
 
     private fun showSearchDialog() {
         val dir = currentDir ?: return
@@ -1749,6 +2125,7 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
+            drawerScroll.visibility == View.VISIBLE -> closeDrawer()
             selection.isNotEmpty() -> clearSelection()
             screen == Screen.BROWSE -> {
                 val dir = currentDir
@@ -1759,7 +2136,6 @@ class MainActivity : AppCompatActivity() {
                     showHome()
                 }
             }
-            drawerPanel.visibility == View.VISIBLE -> closeDrawer()
             screen == Screen.TRASH || screen == Screen.SEARCH || screen == Screen.CATEGORY || screen == Screen.PANEL -> showHome()
             else -> {
                 @Suppress("DEPRECATION")

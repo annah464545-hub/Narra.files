@@ -72,6 +72,11 @@ class Prefs(context: Context) {
         sp.edit().putString("recent_files", trimmed.joinToString("\n")).apply()
     }
 
+    fun replaceRecentFile(oldPath: String, newPath: String) {
+        val list = recentFiles().map { if (it == oldPath) newPath else it }
+        sp.edit().putString("recent_files", list.joinToString("\n")).apply()
+    }
+
     fun pushRecent(path: String) {
         val list = recentFolders().toMutableList()
         list.remove(path)

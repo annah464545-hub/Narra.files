@@ -10,6 +10,9 @@ import java.io.File
 
 object ViewerUtil {
 
+    // カテゴリ・検索の一覧から開いたとき、その一覧の順序で前後移動するための一覧（MainActivityが設定）
+    var overrideSiblings: List<File>? = null
+
     // ビューアー表示中は通知・時計・ナビゲーションを隠す（スワイプで一時表示）
     fun applyImmersive(activity: Activity) {
         val window = activity.window
@@ -23,6 +26,8 @@ object ViewerUtil {
 
     // 同じフォルダ内の同種ファイルを、一覧画面の現在の並び順で返す
     fun siblingsOf(context: Context, file: File, predicate: (File) -> Boolean): List<File> {
+        val override = overrideSiblings?.filter { it.isFile && predicate(it) }
+        if (!override.isNullOrEmpty() && override.any { it.absolutePath == file.absolutePath }) return override
         val parent = file.parentFile ?: return listOf(file)
         // MainActivity.sorted() と同じ比較（対象はファイルのみなのでフォルダ優先は不要）
         val comparator = when (Prefs(context).sortMode) {
