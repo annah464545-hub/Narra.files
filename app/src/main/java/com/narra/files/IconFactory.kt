@@ -13,7 +13,7 @@ import java.io.File
 
 /** 種類ごとに色と形と拡張子ラベルで見分けられるアイコンを描く */
 object IconFactory {
-    private const val S = 192
+    private const val S = 288
     private val cache = LruCache<String, Bitmap>(96)
 
     fun icon(ctx: Context, file: File): Bitmap {
@@ -23,6 +23,7 @@ object IconFactory {
         cache.get(key)?.let { return it }
         val bmp = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
+        c.scale(1.5f, 1.5f)
         when (kind) {
             "folder" -> drawFolder(c)
             "archive" -> drawArchive(c, labelOf(ext))

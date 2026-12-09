@@ -72,7 +72,7 @@ class FileAdapter(
             setPadding(dp(1), dp(1), dp(1), dp(1))
         }
         val icon = ImageView(ctx).apply {
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            scaleType = ImageView.ScaleType.FIT_CENTER
         }
         val check = TextView(ctx).apply {
             text = "✓"
@@ -113,7 +113,7 @@ class FileAdapter(
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(dp(2), dp(8), dp(2), dp(8))
             }
-            col.addView(tile, LinearLayout.LayoutParams(-1, dp(100)))
+            col.addView(tile, LinearLayout.LayoutParams(-1, dp(92)))
             name.gravity = Gravity.CENTER
             name.setPadding(0, dp(6), 0, 0)
             col.addView(name, LinearLayout.LayoutParams(-1, -2))
