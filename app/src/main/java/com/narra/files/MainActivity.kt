@@ -131,6 +131,7 @@ class MainActivity : AppCompatActivity() {
         applyTheme()
         super.onCreate(savedInstanceState)
         buildUi()
+        initTabs()
         val savedScreen = savedInstanceState?.getString("screen") ?: ""
         when (savedScreen) {
             "BROWSE" -> {
@@ -150,7 +151,7 @@ class MainActivity : AppCompatActivity() {
                 else -> showHome()
             }
             "TRASH" -> showTrash()
-            else -> showHome()
+            else -> restoreActiveTab()
         }
     }
 
@@ -448,7 +449,10 @@ class MainActivity : AppCompatActivity() {
         if (tabs.isEmpty()) tabs.add(null)
         activeTab = prefs.activeTab().coerceIn(0, tabs.size - 1)
         renderTabs()
-        val path = tabs[activeTab]
+    }
+
+    private fun restoreActiveTab() {
+        val path = tabs.getOrNull(activeTab)
         val dir = path?.let { File(it) }
         if (dir != null && dir.isDirectory && hasStorageAccess()) openDir(dir) else showHome()
     }
@@ -2379,7 +2383,7 @@ class MainActivity : AppCompatActivity() {
             layout.addView(b)
         }
         AlertDialog.Builder(this)
-            .setTitle("設定")
+            .setTitle("設定（Narra Files v" + (try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }) + "）")
             .setView(layout)
             .setPositiveButton("閉じる", null)
             .setOnDismissListener {
