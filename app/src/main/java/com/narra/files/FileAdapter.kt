@@ -67,8 +67,10 @@ class FileAdapter(
         }
         val tileText = TextView(ctx).apply {
             setTextColor(Color.WHITE)
-            textSize = 9f
+            textSize = 11f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
+            setBackgroundColor(0x99000000.toInt())
             setPadding(dp(1), dp(1), dp(1), dp(1))
         }
         val icon = ImageView(ctx).apply {
@@ -187,6 +189,14 @@ class FileAdapter(
         holder.root.setOnLongClickListener { onLongClick(file); true }
     }
 
+    // 画像・動画のサムネイルの下部に拡張子を表示する
+    private fun showExtStrip(holder: Holder, file: File) {
+        if (Util.isImage(file) || Util.isVideo(file)) {
+            holder.tileText.text = Util.extOf(file).uppercase()
+            holder.tileText.visibility = View.VISIBLE
+        }
+    }
+
     private fun loadThumb(file: File, holder: Holder) {
         val key = file.absolutePath + "@" + file.lastModified()
         val cached = thumbCache.get(key)
@@ -194,6 +204,7 @@ class FileAdapter(
             holder.thumb.setImageBitmap(cached)
             holder.thumb.visibility = View.VISIBLE
             holder.icon.visibility = View.GONE
+            showExtStrip(holder, file)
             return
         }
         thumbPool.execute {
@@ -220,6 +231,7 @@ class FileAdapter(
                         holder.thumb.setImageBitmap(squared)
                         holder.thumb.visibility = View.VISIBLE
                         holder.icon.visibility = View.GONE
+                        showExtStrip(holder, file)
                     }
                 }
             }
