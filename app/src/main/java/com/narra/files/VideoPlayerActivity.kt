@@ -24,6 +24,8 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     private var player: ExoPlayer? = null
     private lateinit var titleView: TextView
+    private lateinit var prevButton: Button
+    private lateinit var nextButton: Button
     private var files: List<File> = emptyList()
     private var index = 0
     private var wasPlaying = false
@@ -61,11 +63,11 @@ class VideoPlayerActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         titleBar.addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
-        val prevButton = Button(this).apply {
+        prevButton = Button(this).apply {
             text = "◀ 前へ"
             setOnClickListener { move(-1) }
         }
-        val nextButton = Button(this).apply {
+        nextButton = Button(this).apply {
             text = "次へ ▶"
             setOnClickListener { move(1) }
         }
@@ -76,9 +78,12 @@ class VideoPlayerActivity : AppCompatActivity() {
         root.addView(titleBar, FrameLayout.LayoutParams(-1, -2).apply { gravity = Gravity.TOP })
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            titleView.setPadding(dp(10), bars.top + dp(6), dp(10), dp(6))
+            val cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            // カメラの穴（カットアウト）にタイトルやボタンが重ならないよう余白を入れる
+            titleBar.setPadding(maxOf(bars.left, cut.left), 0, maxOf(bars.right, cut.right), 0)
+            titleView.setPadding(dp(10), maxOf(bars.top, cut.top) + dp(6), dp(10), dp(6))
             // シークバーがジェスチャー領域に張り付かないよう下側に余白を入れる
-            playerView.setPadding(0, 0, 0, bars.bottom)
+            playerView.setPadding(0, 0, 0, maxOf(bars.bottom, cut.bottom))
             insets
         }
         // タイトルバーはコントローラと一緒に表示・非表示する
@@ -149,6 +154,9 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     private fun updateTitle() {
         if (index in files.indices) titleView.text = "${files[index].name}  (${index + 1}/${files.size})"
+        // 端では押しても進めないので、ボタンを無効にして分かるようにする
+        if (::prevButton.isInitialized) prevButton.isEnabled = index > 0
+        if (::nextButton.isInitialized) nextButton.isEnabled = index < files.size - 1
     }
 
     override fun onStart() {

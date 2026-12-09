@@ -25,6 +25,8 @@ class PdfViewerActivity : AppCompatActivity() {
     private lateinit var imageView: ZoomImageView
     private lateinit var pageView: TextView
     private lateinit var bottomBar: LinearLayout
+    private lateinit var prevButton: Button
+    private lateinit var nextButton: Button
     private val hideControls = Runnable { bottomBar.visibility = android.view.View.GONE }
     private var renderer: PdfRenderer? = null
     private var descriptor: ParcelFileDescriptor? = null
@@ -60,29 +62,30 @@ class PdfViewerActivity : AppCompatActivity() {
             setBackgroundColor(0xCC000000.toInt())
             setPadding(dp(8), dp(4), dp(8), dp(4))
         }
-        val prev = Button(this).apply { text = "◀ 前のページ" }
+        prevButton = Button(this).apply { text = "◀ 前のページ" }
         pageView = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 14f
             gravity = Gravity.CENTER
         }
-        val next = Button(this).apply { text = "次のページ ▶" }
-        bottom.addView(prev)
+        nextButton = Button(this).apply { text = "次のページ ▶" }
+        bottom.addView(prevButton)
         bottom.addView(pageView, LinearLayout.LayoutParams(dp(110), -2))
-        bottom.addView(next)
+        bottom.addView(nextButton)
         bottomBar = bottom
         root.addView(bottom, FrameLayout.LayoutParams(-1, -2).apply { gravity = Gravity.BOTTOM })
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            bottom.setPadding(dp(8), dp(4), dp(8), bars.bottom + dp(4))
+            val cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            bottom.setPadding(dp(8) + maxOf(bars.left, cut.left), dp(4), dp(8) + maxOf(bars.right, cut.right), maxOf(bars.bottom, cut.bottom) + dp(4))
             insets
         }
         setContentView(root)
         ViewerUtil.applyImmersive(this)
         showControls()
 
-        prev.setOnClickListener { move(-1); showControls() }
-        next.setOnClickListener { move(1); showControls() }
+        prevButton.setOnClickListener { move(-1); showControls() }
+        nextButton.setOnClickListener { move(1); showControls() }
         // 画面タップで操作バーを出し入れする
         imageView.onTap = {
             if (bottomBar.visibility == android.view.View.VISIBLE) {
@@ -190,6 +193,9 @@ class PdfViewerActivity : AppCompatActivity() {
                     else imageView.setImageBitmap(bmp)
                     if (old != null && old !== bmp && !old.isRecycled) old.recycle()
                     pageView.text = "${pageIndex + 1} / $pageCount"
+                    // 端のページでは押しても進めないので、ボタンを無効にして分かるようにする
+                    prevButton.isEnabled = pageIndex > 0
+                    nextButton.isEnabled = pageIndex < pageCount - 1
                     title = file.name
                 } else {
                     // 失敗時は元のページのままにする

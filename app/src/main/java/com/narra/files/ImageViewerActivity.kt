@@ -8,6 +8,8 @@ import android.graphics.Matrix
 import android.graphics.drawable.AnimatedImageDrawable
 import android.media.ExifInterface
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -35,6 +37,12 @@ class ImageViewerActivity : AppCompatActivity() {
     private lateinit var nextButton: Button
     private lateinit var bottomBar: LinearLayout
     private val pool = Executors.newSingleThreadExecutor()
+    private val handler = Handler(Looper.getMainLooper())
+    // 最初の自動非表示。タップ操作があったら取り消す（出し直した直後に消えないように）
+    private val hideBars = Runnable {
+        topBar.visibility = View.GONE
+        bottomBar.visibility = View.GONE
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,14 +95,17 @@ class ImageViewerActivity : AppCompatActivity() {
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            topBar.setPadding(dp(8), bars.top + dp(6), dp(8), dp(6))
-            bottomBar.setPadding(dp(8), dp(4), dp(8), bars.bottom + dp(4))
+            val cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            // カメラの穴（カットアウト）に文字やボタンが重ならないよう余白を入れる
+            topBar.setPadding(dp(8) + maxOf(bars.left, cut.left), maxOf(bars.top, cut.top) + dp(6), dp(8) + maxOf(bars.right, cut.right), dp(6))
+            bottomBar.setPadding(dp(8) + maxOf(bars.left, cut.left), dp(4), dp(8) + maxOf(bars.right, cut.right), maxOf(bars.bottom, cut.bottom) + dp(4))
             insets
         }
 
         imageView.onSwipeLeft = { move(1) }
         imageView.onSwipeRight = { move(-1) }
         imageView.onTap = {
+            handler.removeCallbacks(hideBars)
             val v = if (topBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             topBar.visibility = v
             bottomBar.visibility = v
@@ -104,10 +115,7 @@ class ImageViewerActivity : AppCompatActivity() {
         ViewerUtil.applyImmersive(this)
         showCurrent()
         // 最初だけバーを出し、3秒後に消す（以後はタップで出し入れ）
-        imageView.postDelayed({
-            topBar.visibility = View.GONE
-            bottomBar.visibility = View.GONE
-        }, 3000)
+        handler.postDelayed(hideBars, 3000)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -287,6 +295,7 @@ class ImageViewerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(hideBars)
         animated?.stop()
         pool.shutdownNow()
         currentBitmap?.let { if (!it.isRecycled) it.recycle() }

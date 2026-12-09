@@ -28,6 +28,8 @@ class AudioPlayerActivity : AppCompatActivity() {
     private lateinit var timeView: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var playButton: Button
+    private lateinit var prevButton: Button
+    private lateinit var nextButton: Button
     private var files: List<File> = emptyList()
     private var index = 0
     private val handler = Handler(Looper.getMainLooper())
@@ -67,7 +69,8 @@ class AudioPlayerActivity : AppCompatActivity() {
         scroll.addView(root, android.widget.FrameLayout.LayoutParams(-1, -2))
         ViewCompat.setOnApplyWindowInsetsListener(scroll) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            scroll.setPadding(dp(24) + bars.left, dp(24) + bars.top, dp(24) + bars.right, dp(24) + bars.bottom)
+            val cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            scroll.setPadding(dp(24) + maxOf(bars.left, cut.left), dp(24) + maxOf(bars.top, cut.top), dp(24) + maxOf(bars.right, cut.right), dp(24) + maxOf(bars.bottom, cut.bottom))
             insets
         }
         val disc = TextView(this).apply {
@@ -96,12 +99,12 @@ class AudioPlayerActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        val prev = Button(this).apply { text = "⏮ 前へ" }
+        prevButton = Button(this).apply { text = "⏮ 前へ" }
         playButton = Button(this).apply { text = "⏸ 一時停止" }
-        val next = Button(this).apply { text = "次へ ⏭" }
-        controls.addView(prev)
+        nextButton = Button(this).apply { text = "次へ ⏭" }
+        controls.addView(prevButton)
         controls.addView(playButton)
-        controls.addView(next)
+        controls.addView(nextButton)
         root.addView(controls, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
         val sub = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -150,8 +153,8 @@ class AudioPlayerActivity : AppCompatActivity() {
                 p.play()
             }
         }
-        prev.setOnClickListener { move(-1) }
-        next.setOnClickListener { move(1) }
+        prevButton.setOnClickListener { move(-1) }
+        nextButton.setOnClickListener { move(1) }
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {}
             override fun onStartTrackingTouch(sb: SeekBar?) { seeking = true }
@@ -197,6 +200,9 @@ class AudioPlayerActivity : AppCompatActivity() {
 
     private fun updateTitle() {
         if (index in files.indices) titleView.text = "${files[index].name}\n(${index + 1}/${files.size})"
+        // 端では押しても進めないので、ボタンを無効にして分かるようにする
+        if (::prevButton.isInitialized) prevButton.isEnabled = index > 0
+        if (::nextButton.isInitialized) nextButton.isEnabled = index < files.size - 1
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
