@@ -58,6 +58,18 @@ class Prefs(context: Context) {
         return if (raw.isEmpty()) emptyList() else raw.split("\n")
     }
 
+    fun tabPaths(): List<String> {
+        val raw = sp.getString("tabs", "") ?: ""
+        if (raw.isEmpty()) return listOf("")
+        return raw.split("\n")
+    }
+
+    fun activeTab(): Int = sp.getInt("active_tab", 0)
+
+    fun saveTabs(paths: List<String>, active: Int) {
+        sp.edit().putString("tabs", paths.joinToString("\n")).putInt("active_tab", active).apply()
+    }
+
     fun recentFiles(): List<String> {
         val raw = sp.getString("recent_files", "") ?: ""
         if (raw.isEmpty()) return emptyList()

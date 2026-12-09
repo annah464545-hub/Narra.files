@@ -58,6 +58,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerScrim: View
     private lateinit var drawerPanel: LinearLayout
     private lateinit var drawerScroll: ScrollView
+    private lateinit var tabBar: LinearLayout
+    private val tabs = mutableListOf<String?>()
+    private var activeTab: Int = 0
 
     private var screen: Screen = Screen.HOME
     private var currentDir: File? = null
@@ -235,9 +238,18 @@ class MainActivity : AppCompatActivity() {
             topBar.addView(b, LinearLayout.LayoutParams(dp(42), dp(40)))
         }
         topIconBtn("search", "検索") { if (screen == Screen.BROWSE) showSearchDialog() else showGlobalSearchDialog() }
-        topIconBtn("apps", "表示切り替え") { toggleGrid() }
+        topIconBtn("apps", "表示切り替え") { showViewMenu() }
         topIconBtn("sliders", "メニュー") { showMainMenu() }
         root.addView(topBar, LinearLayout.LayoutParams(-1, -2))
+
+        val tabScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+        }
+        tabScroll.addView(tabBar)
+        root.addView(tabScroll, LinearLayout.LayoutParams(-1, -2))
 
         pathScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         pathBar = LinearLayout(this).apply {
@@ -428,9 +440,132 @@ class MainActivity : AppCompatActivity() {
         return roots.filter { it.exists() }
     }
 
+    // ---------- タブ ----------
+
+    private fun initTabs() {
+        tabs.clear()
+        prefs.tabPaths().forEach { tabs.add(it.ifEmpty { null }) }
+        if (tabs.isEmpty()) tabs.add(null)
+        activeTab = prefs.activeTab().coerceIn(0, tabs.size - 1)
+        renderTabs()
+        val path = tabs[activeTab]
+        val dir = path?.let { File(it) }
+        if (dir != null && dir.isDirectory && hasStorageAccess()) openDir(dir) else showHome()
+    }
+
+    private fun persistTabs() {
+        prefs.saveTabs(tabs.map { it ?: "" }, activeTab)
+    }
+
+    private fun setActiveTabPath(path: String?) {
+        if (tabs.isEmpty()) return
+        if (tabs[activeTab] != path) {
+            tabs[activeTab] = path
+            persistTabs()
+            renderTabs()
+        }
+    }
+
+    private fun renderTabs() {
+        tabBar.removeAllViews()
+        tabs.forEachIndexed { i, path ->
+            val active = i == activeTab
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(if (active) 0xFF1565C0.toInt() else if (isDarkTheme()) 0xFF37474F.toInt() else 0xFFE3EAF2.toInt())
+                }
+                setPadding(dp(12), dp(5), dp(6), dp(5))
+            }
+            chip.addView(TextView(this).apply {
+                text = if (path == null) "ホーム" else File(path).name.ifEmpty { path }
+                textSize = 13f
+                maxLines = 1
+                setTextColor(if (active) Color.WHITE else if (isDarkTheme()) Color.WHITE else Color.BLACK)
+            })
+            if (tabs.size > 1) {
+                chip.addView(TextView(this).apply {
+                    text = "×"
+                    textSize = 15f
+                    setPadding(dp(6), 0, dp(4), 0)
+                    setTextColor(if (active) Color.WHITE else if (isDarkTheme()) Color.WHITE else Color.BLACK)
+                    setOnClickListener { closeTab(i) }
+                })
+            }
+            chip.setOnClickListener { switchTab(i) }
+            tabBar.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
+        }
+        val addBtn = TextView(this).apply {
+            text = "＋"
+            textSize = 17f
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(2), dp(10), dp(4))
+            background = selectableBg()
+            setOnClickListener { newTab(null) }
+        }
+        tabBar.addView(addBtn)
+    }
+
+    private fun switchTab(index: Int) {
+        if (index !in tabs.indices) return
+        activeTab = index
+        persistTabs()
+        renderTabs()
+        val path = tabs[index]
+        val dir = path?.let { File(it) }
+        if (dir != null && dir.isDirectory) openDir(dir) else showHome()
+    }
+
+    private fun newTab(path: String?) {
+        tabs.add(path)
+        activeTab = tabs.size - 1
+        persistTabs()
+        renderTabs()
+        val dir = path?.let { File(it) }
+        if (dir != null && dir.isDirectory) openDir(dir) else showHome()
+    }
+
+    private fun closeTab(index: Int) {
+        if (tabs.size <= 1 || index !in tabs.indices) return
+        tabs.removeAt(index)
+        if (activeTab >= tabs.size) activeTab = tabs.size - 1
+        persistTabs()
+        renderTabs()
+        if (index == activeTab || index < activeTab) {
+            val path = tabs[activeTab]
+            val dir = path?.let { File(it) }
+            if (dir != null && dir.isDirectory) openDir(dir) else showHome()
+        }
+    }
+
+    private fun showViewMenu() {
+        val gridLabel = if (prefs.gridMode) "リスト表示にする" else "グリッド表示にする"
+        val hiddenLabel = if (prefs.showHidden) "隠しファイルを隠す" else "隠しファイルを表示する"
+        AlertDialog.Builder(this)
+            .setTitle("表示")
+            .setItems(arrayOf(gridLabel, "並び替え", hiddenLabel)) { _, which ->
+                when (which) {
+                    0 -> {
+                        toggleGrid()
+                        toast(if (prefs.gridMode) "グリッド表示にしました" else "リスト表示にしました")
+                    }
+                    1 -> showSortDialog()
+                    2 -> {
+                        prefs.showHidden = !prefs.showHidden
+                        if (screen == Screen.BROWSE) reload()
+                        toast(if (prefs.showHidden) "隠しファイルを表示します" else "隠しファイルを隠します")
+                    }
+                }
+            }
+            .show()
+    }
+
     private fun showHome() {
         screen = Screen.HOME
         currentDir = null
+        setActiveTabPath(null)
         clearSelectionInternal()
         titleView.text = "Narra Files"
         pathScroll.visibility = View.GONE
@@ -1354,6 +1489,7 @@ class MainActivity : AppCompatActivity() {
         screen = Screen.BROWSE
         currentDir = dir
         clearSelectionInternal()
+        setActiveTabPath(dir.absolutePath)
         prefs.pushRecent(dir.absolutePath)
         homeView.visibility = View.GONE
         panelView.visibility = View.GONE
@@ -2100,6 +2236,7 @@ class MainActivity : AppCompatActivity() {
         val items = mutableListOf<String>()
         items.add("ホーム")
         if (screen == Screen.BROWSE) {
+            items.add("新しいタブで開く")
             items.add("新規フォルダ")
             items.add("新規ファイル")
             items.add("並び替え")
@@ -2125,6 +2262,9 @@ class MainActivity : AppCompatActivity() {
                     }
                     "ブックマークを外す" -> {
                         currentDir?.let { prefs.removeBookmark(it.absolutePath); toast("ブックマークを外しました") }
+                    }
+                    "新しいタブで開く" -> {
+                        currentDir?.let { newTab(it.absolutePath) }
                     }
                     "テキストエディタ" -> {
                         val intent = android.content.Intent(this, TextEditActivity::class.java)
