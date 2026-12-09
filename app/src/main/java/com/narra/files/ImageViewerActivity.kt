@@ -1,8 +1,12 @@
 package com.narra.files
 
 import android.app.AlertDialog
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.drawable.AnimatedImageDrawable
+import android.media.ExifInterface
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -11,6 +15,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -21,6 +27,8 @@ class ImageViewerActivity : AppCompatActivity() {
     private lateinit var topBar: LinearLayout
     private var files: List<File> = emptyList()
     private var index = 0
+    private var generation = 0
+    private var animated: AnimatedImageDrawable? = null
     private val pool = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -28,7 +36,9 @@ class ImageViewerActivity : AppCompatActivity() {
         val path = intent.getStringExtra("path") ?: run { finish(); return }
         val start = File(path)
         files = ViewerUtil.siblingsOf(start) { Util.isImage(it) }
-        index = files.indexOfFirst { it.absolutePath == start.absolutePath }.coerceAtLeast(0)
+        index = savedInstanceState?.getInt("index")
+            ?: files.indexOfFirst { it.absolutePath == start.absolutePath }.coerceAtLeast(0)
+        if (index !in files.indices) index = 0
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         imageView = ZoomImageView(this)
@@ -51,6 +61,11 @@ class ImageViewerActivity : AppCompatActivity() {
         topBar.addView(smallButton("他アプリ") { ViewerUtil.openWithOther(this, files[index]) })
         topBar.addView(smallButton("ゴミ箱") { confirmTrash() })
         root.addView(topBar, FrameLayout.LayoutParams(-1, -2).apply { gravity = Gravity.TOP })
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            topBar.setPadding(dp(8), bars.top + dp(6), dp(8), dp(6))
+            insets
+        }
 
         imageView.onSwipeLeft = { move(1) }
         imageView.onSwipeRight = { move(-1) }
@@ -58,6 +73,21 @@ class ImageViewerActivity : AppCompatActivity() {
 
         setContentView(root)
         showCurrent()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("index", index)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        animated?.start()
+    }
+
+    override fun onPause() {
+        animated?.stop()
+        super.onPause()
     }
 
     private fun smallButton(label: String, action: () -> Unit): Button =
@@ -79,21 +109,40 @@ class ImageViewerActivity : AppCompatActivity() {
 
     private fun showCurrent() {
         val file = files[index]
+        val gen = ++generation
+        animated?.stop()
+        animated = null
+        imageView.setImageDrawable(null)
         titleView.text = "${file.name}  (${index + 1}/${files.size})"
         val ext = Util.extOf(file)
         if (ext == "gif" || ext == "webp") {
             pool.execute {
                 val drawable = try {
                     val source = android.graphics.ImageDecoder.createSource(file)
-                    android.graphics.ImageDecoder.decodeDrawable(source)
+                    android.graphics.ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+                        val w = info.size.width
+                        val h = info.size.height
+                        val longEdge = maxOf(w, h)
+                        if (longEdge > 2048) {
+                            val scale = 2048f / longEdge
+                            decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
+                        }
+                    }
                 } catch (e: Exception) {
+                    null
+                } catch (e: OutOfMemoryError) {
                     null
                 }
                 runOnUiThread {
-                    if (!isFinishing) {
+                    if (!isFinishing && gen == generation) {
                         if (drawable != null) {
                             imageView.setImageDrawable(drawable)
-                            (drawable as? android.graphics.drawable.AnimatedImageDrawable)?.start()
+                            val anim = drawable as? AnimatedImageDrawable
+                            if (anim != null) {
+                                anim.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                                animated = anim
+                                anim.start()
+                            }
                         } else {
                             titleView.text = "${file.name}（表示できませんでした）"
                         }
@@ -108,16 +157,48 @@ class ImageViewerActivity : AppCompatActivity() {
                 BitmapFactory.decodeFile(file.absolutePath, opts)
                 var sample = 1
                 while (opts.outWidth / sample > 2048 || opts.outHeight / sample > 2048) sample *= 2
-                BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+                val decoded = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+                decoded?.let { applyExifRotation(it, file) }
             } catch (e: Exception) {
+                null
+            } catch (e: OutOfMemoryError) {
                 null
             }
             runOnUiThread {
-                if (!isFinishing) {
+                if (!isFinishing && gen == generation) {
                     if (bmp != null) imageView.setImageBitmap(bmp)
                     else titleView.text = "${file.name}（表示できませんでした）"
                 }
             }
+        }
+    }
+
+    // カメラ写真のEXIF回転を反映する
+    private fun applyExifRotation(bmp: Bitmap, file: File): Bitmap {
+        val orientation = try {
+            ExifInterface(file.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        } catch (e: Exception) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+            else -> return bmp
+        }
+        return try {
+            val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+            if (rotated !== bmp) bmp.recycle()
+            rotated
+        } catch (e: Exception) {
+            bmp
+        } catch (e: OutOfMemoryError) {
+            bmp
         }
     }
 
@@ -141,6 +222,7 @@ class ImageViewerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        animated?.stop()
         pool.shutdownNow()
         super.onDestroy()
     }

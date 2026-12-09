@@ -10,8 +10,10 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import java.io.File
@@ -47,7 +49,10 @@ class AudioPlayerActivity : AppCompatActivity() {
         val path = intent.getStringExtra("path") ?: run { finish(); return }
         val start = File(path)
         files = ViewerUtil.siblingsOf(start) { Util.isAudio(it) }
-        val startIndex = files.indexOfFirst { it.absolutePath == start.absolutePath }.coerceAtLeast(0)
+        val startIndex = savedInstanceState?.getInt("index")
+            ?: files.indexOfFirst { it.absolutePath == start.absolutePath }.coerceAtLeast(0)
+        val startPosition = savedInstanceState?.getLong("position") ?: 0L
+        val startPlaying = savedInstanceState?.getBoolean("playing") ?: true
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -104,15 +109,19 @@ class AudioPlayerActivity : AppCompatActivity() {
 
         val exo = ExoPlayer.Builder(this).build()
         player = exo
-        exo.setMediaItems(files.map { MediaItem.fromUri(Uri.fromFile(it)) }, startIndex, 0L)
+        exo.setMediaItems(files.map { MediaItem.fromUri(Uri.fromFile(it)) }, startIndex.coerceIn(0, (files.size - 1).coerceAtLeast(0)), startPosition)
         exo.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { updateTitle() }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playButton.text = if (isPlaying) "⏸ 一時停止" else "▶ 再生"
             }
+            override fun onPlayerError(error: PlaybackException) {
+                val name = currentFile()?.name ?: ""
+                Toast.makeText(this@AudioPlayerActivity, "再生できませんでした: $name", Toast.LENGTH_LONG).show()
+            }
         })
         exo.prepare()
-        exo.play()
+        exo.playWhenReady = startPlaying
         updateTitle()
 
         playButton.setOnClickListener {
@@ -147,6 +156,15 @@ class AudioPlayerActivity : AppCompatActivity() {
     private fun format(ms: Long): String {
         val totalSec = (ms / 1000).toInt()
         return "%d:%02d".format(totalSec / 60, totalSec % 60)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        player?.let {
+            outState.putInt("index", it.currentMediaItemIndex)
+            outState.putLong("position", it.currentPosition)
+            outState.putBoolean("playing", it.playWhenReady)
+        }
     }
 
     override fun onDestroy() {

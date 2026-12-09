@@ -7,8 +7,12 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -19,6 +23,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var player: ExoPlayer? = null
     private lateinit var titleView: TextView
     private var files: List<File> = emptyList()
+    private var wasPlaying = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -26,7 +31,10 @@ class VideoPlayerActivity : AppCompatActivity() {
         val path = intent.getStringExtra("path") ?: run { finish(); return }
         val start = File(path)
         files = ViewerUtil.siblingsOf(start) { Util.isVideo(it) }
-        val startIndex = files.indexOfFirst { it.absolutePath == start.absolutePath }.coerceAtLeast(0)
+        val startIndex = savedInstanceState?.getInt("index")
+            ?: files.indexOfFirst { it.absolutePath == start.absolutePath }.coerceAtLeast(0)
+        val startPosition = savedInstanceState?.getLong("position") ?: 0L
+        val startPlaying = savedInstanceState?.getBoolean("playing") ?: true
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val playerView = PlayerView(this).apply {
@@ -44,20 +52,43 @@ class VideoPlayerActivity : AppCompatActivity() {
             setPadding(dp(10), dp(6), dp(10), dp(6))
         }
         root.addView(titleView, FrameLayout.LayoutParams(-1, -2).apply { gravity = Gravity.TOP })
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            titleView.setPadding(dp(10), bars.top + dp(6), dp(10), dp(6))
+            insets
+        }
         setContentView(root)
 
         val exo = ExoPlayer.Builder(this).build()
         player = exo
         playerView.player = exo
-        exo.setMediaItems(files.map { MediaItem.fromUri(Uri.fromFile(it)) }, startIndex, 0L)
+        exo.setMediaItems(
+            files.map { MediaItem.fromUri(Uri.fromFile(it)) },
+            startIndex.coerceIn(0, (files.size - 1).coerceAtLeast(0)),
+            startPosition
+        )
         exo.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 updateTitle()
             }
+            override fun onPlayerError(error: PlaybackException) {
+                val i = exo.currentMediaItemIndex
+                val name = files.getOrNull(i)?.name ?: ""
+                Toast.makeText(this@VideoPlayerActivity, "再生できませんでした: $name", Toast.LENGTH_LONG).show()
+            }
         })
         exo.prepare()
-        exo.play()
+        exo.playWhenReady = startPlaying
         updateTitle()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        player?.let {
+            outState.putInt("index", it.currentMediaItemIndex)
+            outState.putLong("position", it.currentPosition)
+            outState.putBoolean("playing", it.playWhenReady)
+        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -67,9 +98,15 @@ class VideoPlayerActivity : AppCompatActivity() {
         if (i in files.indices) titleView.text = "${files[i].name}  (${i + 1}/${files.size})"
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (wasPlaying) player?.play()
+    }
+
     override fun onStop() {
-        super.onStop()
+        wasPlaying = player?.playWhenReady == true
         player?.pause()
+        super.onStop()
     }
 
     override fun onDestroy() {

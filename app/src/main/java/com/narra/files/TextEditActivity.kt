@@ -1,6 +1,7 @@
 package com.narra.files
 
 import android.app.AlertDialog
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -42,12 +43,25 @@ class TextEditActivity : AppCompatActivity() {
     private var original: String = ""
     private var charset: Charset = Charsets.UTF_8
     private var hasBom = false
+    private var bomBytes: ByteArray = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
     private var wrap = true
     private var fontSize = 14f
 
-    private val undoStack = ArrayDeque<String>()
-    private val redoStack = ArrayDeque<String>()
+    // 差分ベースのUndo履歴（全文コピー方式は大ファイルでメモリを圧迫するため）
+    private data class Edit(val start: Int, val removed: String, var inserted: String, val selBefore: Int, var time: Long)
+    private val undoStack = ArrayDeque<Edit>()
+    private val redoStack = ArrayDeque<Edit>()
     private var applyingHistory = false
+    private var pendingStart = -1
+    private var pendingRemoved = ""
+    private var pendingInserted = ""
+    private var pendingSel = 0
+
+    companion object {
+        private const val MAX_BYTES = 5 * 1024 * 1024
+        private const val HISTORY_CHAR_CAP = 2_000_000
+        private const val COALESCE_MS = 1500L
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -101,6 +115,8 @@ class TextEditActivity : AppCompatActivity() {
         hScroll = HorizontalScrollView(this)
         scrollWrap.addView(editor, android.widget.FrameLayout.LayoutParams(-1, -2))
         root.addView(scrollWrap, LinearLayout.LayoutParams(-1, 0, 1f))
+        // 空ファイルでも画面いっぱいをタップして入力できるようにする
+        scrollWrap.post { editor.minimumHeight = scrollWrap.height }
 
         infoView = TextView(this).apply {
             textSize = 12f
@@ -117,17 +133,102 @@ class TextEditActivity : AppCompatActivity() {
         editor.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
                 if (!applyingHistory && s != null) {
-                    undoStack.addLast(s.toString())
-                    if (undoStack.size > 100) undoStack.removeFirst()
-                    redoStack.clear()
+                    pendingStart = start
+                    pendingRemoved = s.subSequence(start, start + count).toString()
+                    pendingSel = editor.selectionStart.coerceAtLeast(0)
                 }
             }
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) { updateInfo() }
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (!applyingHistory && s != null && pendingStart >= 0) {
+                    pendingInserted = s.subSequence(start, start + count).toString()
+                }
+            }
+            override fun afterTextChanged(s: Editable?) {
+                if (!applyingHistory && s != null && pendingStart >= 0) {
+                    pushEdit(Edit(pendingStart, pendingRemoved, pendingInserted, pendingSel, System.currentTimeMillis()))
+                    pendingStart = -1
+                    pendingRemoved = ""
+                    pendingInserted = ""
+                }
+                updateInfo()
+            }
         })
 
-        loadInitial()
+        if (savedInstanceState != null && restoreState(savedInstanceState)) {
+            // 再生成時は未保存の編集を復元する
+        } else {
+            loadInitial()
+        }
         updateInfo()
+    }
+
+    // 直前の編集とまとめられるもの（連続入力・IME変換中の更新）は1件に統合する
+    private fun pushEdit(e: Edit) {
+        if (e.removed.isEmpty() && e.inserted.isEmpty()) return
+        redoStack.clear()
+        val last = undoStack.lastOrNull()
+        if (last != null && e.time - last.time <= COALESCE_MS) {
+            val lastEnd = last.start + last.inserted.length
+            when {
+                // 末尾への連続挿入
+                e.removed.isEmpty() && e.start == lastEnd -> {
+                    last.inserted += e.inserted
+                    last.time = e.time
+                    return
+                }
+                // IME変換中など、直前の挿入範囲内での書き換え
+                e.start >= last.start && e.start + e.removed.length <= lastEnd -> {
+                    val rel = e.start - last.start
+                    last.inserted = last.inserted.substring(0, rel) + e.inserted +
+                        last.inserted.substring(rel + e.removed.length)
+                    last.time = e.time
+                    return
+                }
+            }
+        }
+        undoStack.addLast(e)
+        var total = undoStack.sumOf { it.removed.length + it.inserted.length }
+        while (total > HISTORY_CHAR_CAP && undoStack.size > 1) {
+            val dropped = undoStack.removeFirst()
+            total -= dropped.removed.length + dropped.inserted.length
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val text = editor.text.toString()
+        // Bundleの容量制限を超えない範囲でのみ本文を保存する
+        if (text.length <= 200_000) {
+            outState.putString("text", text)
+            outState.putString("original", original)
+            outState.putString("filePath", file?.absolutePath)
+            outState.putString("uriStr", uri?.toString())
+            outState.putString("displayName", displayName)
+            outState.putString("charsetName", charset.name())
+            outState.putBoolean("hasBom", hasBom)
+            outState.putInt("selStart", editor.selectionStart)
+            outState.putInt("selEnd", editor.selectionEnd)
+        }
+    }
+
+    private fun restoreState(state: Bundle): Boolean {
+        val text = state.getString("text") ?: return false
+        original = state.getString("original") ?: ""
+        file = state.getString("filePath")?.let { File(it) }
+        uri = state.getString("uriStr")?.let { Uri.parse(it) }
+        displayName = state.getString("displayName") ?: "無題.txt"
+        charset = try { Charset.forName(state.getString("charsetName") ?: "UTF-8") } catch (e: Exception) { Charsets.UTF_8 }
+        hasBom = state.getBoolean("hasBom")
+        bomBytes = bomFor(charset)
+        applyingHistory = true
+        editor.setText(text)
+        applyingHistory = false
+        undoStack.clear()
+        redoStack.clear()
+        titleView.text = displayName
+        val sel = state.getInt("selStart").coerceIn(0, text.length)
+        editor.setSelection(sel)
+        return true
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -148,6 +249,19 @@ class TextEditActivity : AppCompatActivity() {
         when {
             path != null -> loadFile(File(path))
             data != null -> loadUri(data)
+            intent.action == Intent.ACTION_SEND -> {
+                val shared = intent.getStringExtra(Intent.EXTRA_TEXT) ?: ""
+                displayName = "無題.txt"
+                titleView.text = displayName
+                applyingHistory = true
+                editor.setText(shared)
+                applyingHistory = false
+                original = ""
+                if (shared.isNotEmpty()) {
+                    undoStack.clear()
+                    redoStack.clear()
+                }
+            }
             else -> {
                 displayName = "無題.txt"
                 titleView.text = displayName
@@ -158,33 +272,60 @@ class TextEditActivity : AppCompatActivity() {
     }
 
     private fun loadFile(f: File) {
-        if (f.length() > 5 * 1024 * 1024) {
+        if (!f.exists()) {
+            Toast.makeText(this, "ファイルが見つかりません", Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
+        if (f.length() > MAX_BYTES) {
             Toast.makeText(this, "ファイルが大きいため開けません（5MBまで）", Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
+        val bytes = try {
+            f.readBytes()
+        } catch (e: Exception) {
+            Toast.makeText(this, "ファイルを読み込めませんでした: " + e.message, Toast.LENGTH_LONG).show()
             finish()
             return
         }
         file = f
         uri = null
         displayName = f.name
-        val bytes = try { f.readBytes() } catch (e: Exception) { ByteArray(0) }
         applyBytes(bytes)
         titleView.text = displayName
     }
 
     private fun loadUri(u: Uri) {
-        uri = u
-        file = null
-        displayName = queryName(u) ?: "テキスト"
         val bytes = try {
-            contentResolver.openInputStream(u)?.readBytes() ?: ByteArray(0)
+            val stream = contentResolver.openInputStream(u)
+                ?: throw IllegalStateException("読み込めませんでした")
+            stream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(64 * 1024)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_BYTES) break
+                    out.write(buf, 0, n)
+                }
+                if (total > MAX_BYTES) null else out.toByteArray()
+            }
         } catch (e: Exception) {
-            ByteArray(0)
+            Toast.makeText(this, "ファイルを読み込めませんでした: " + e.message, Toast.LENGTH_LONG).show()
+            finish()
+            return
         }
-        if (bytes.size > 5 * 1024 * 1024) {
+        if (bytes == null) {
             Toast.makeText(this, "ファイルが大きいため開けません（5MBまで）", Toast.LENGTH_LONG).show()
             finish()
             return
         }
+        uri = u
+        file = null
+        displayName = queryName(u) ?: "テキスト"
         applyBytes(bytes)
         titleView.text = displayName
     }
@@ -200,12 +341,40 @@ class TextEditActivity : AppCompatActivity() {
         }
     }
 
+    private fun bomFor(cs: Charset): ByteArray = when (cs.name()) {
+        "UTF-16LE" -> byteArrayOf(0xFF.toByte(), 0xFE.toByte())
+        "UTF-16BE" -> byteArrayOf(0xFE.toByte(), 0xFF.toByte())
+        else -> byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+    }
+
     private fun applyBytes(bytes: ByteArray) {
-        hasBom = bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
-        val body = if (hasBom) bytes.copyOfRange(3, bytes.size) else bytes
-        val decoded = decode(body)
-        charset = decoded.second
-        original = decoded.first
+        when {
+            bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() -> {
+                hasBom = true
+                charset = Charset.forName("UTF-16LE")
+                bomBytes = bomFor(charset)
+                original = String(bytes.copyOfRange(2, bytes.size), charset)
+            }
+            bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() -> {
+                hasBom = true
+                charset = Charset.forName("UTF-16BE")
+                bomBytes = bomFor(charset)
+                original = String(bytes.copyOfRange(2, bytes.size), charset)
+            }
+            bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() -> {
+                hasBom = true
+                charset = Charsets.UTF_8
+                bomBytes = bomFor(charset)
+                original = String(bytes.copyOfRange(3, bytes.size), Charsets.UTF_8)
+            }
+            else -> {
+                hasBom = false
+                val decoded = decode(bytes)
+                charset = decoded.second
+                bomBytes = bomFor(charset)
+                original = decoded.first
+            }
+        }
         applyingHistory = true
         editor.setText(original)
         applyingHistory = false
@@ -213,7 +382,7 @@ class TextEditActivity : AppCompatActivity() {
         redoStack.clear()
     }
 
-    // UTF-8として厳密に読めればUTF-8、読めなければShift_JISとして扱う
+    // UTF-8として厳密に読めればUTF-8、読めなければShift_JIS（Windows-31J）として扱う
     private fun decode(bytes: ByteArray): Pair<String, Charset> {
         return try {
             val decoder = Charsets.UTF_8.newDecoder()
@@ -221,48 +390,72 @@ class TextEditActivity : AppCompatActivity() {
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
             Pair(decoder.decode(ByteBuffer.wrap(bytes)).toString(), Charsets.UTF_8)
         } catch (e: Exception) {
-            val sjis = Charset.forName("Shift_JIS")
+            val sjis = sjisCharset()
             Pair(String(bytes, sjis), sjis)
         }
     }
 
-    private fun encode(text: String): ByteArray {
-        val body = text.toByteArray(charset)
-        return if (hasBom && charset == Charsets.UTF_8) {
-            byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + body
-        } else body
+    private fun sjisCharset(): Charset =
+        try { Charset.forName("windows-31j") } catch (e: Exception) { Charset.forName("Shift_JIS") }
+
+    // 変換できない文字がある場合はnullを返し、保存を中止する（無言で「?」に潰さない）
+    private fun encode(text: String): ByteArray? {
+        val encoder = charset.newEncoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        val body = try {
+            val bb = encoder.encode(java.nio.CharBuffer.wrap(text))
+            ByteArray(bb.remaining()).also { bb.get(it) }
+        } catch (e: Exception) {
+            return null
+        }
+        return if (hasBom) bomBytes + body else body
     }
 
     // ---------- 保存 ----------
 
-    private fun save() {
+    // 保存が完了したときだけ onSaved を呼ぶ（名前を付けて保存のダイアログ経由でも本文を失わない）
+    private fun save(onSaved: (() -> Unit)? = null) {
         val text = editor.text.toString()
+        val bytes = encode(text)
+        if (bytes == null) {
+            Toast.makeText(this, "この文字コード（${charsetLabel()}）では保存できない文字が含まれています", Toast.LENGTH_LONG).show()
+            return
+        }
         when {
             file != null -> {
                 try {
-                    file!!.writeBytes(encode(text))
+                    file!!.writeBytes(bytes)
                     original = text
                     Toast.makeText(this, "保存しました", Toast.LENGTH_SHORT).show()
                     updateInfo()
+                    onSaved?.invoke()
                 } catch (e: Exception) {
                     Toast.makeText(this, "保存に失敗しました: " + e.message, Toast.LENGTH_LONG).show()
                 }
             }
             uri != null -> {
                 try {
-                    contentResolver.openOutputStream(uri!!, "wt")?.use { it.write(encode(text)) }
+                    try {
+                        contentResolver.openOutputStream(uri!!, "wt")?.use { it.write(bytes) }
+                            ?: throw IllegalStateException("保存先を開けませんでした")
+                    } catch (e: Exception) {
+                        contentResolver.openOutputStream(uri!!, "w")?.use { it.write(bytes) }
+                            ?: throw IllegalStateException("保存先を開けませんでした")
+                    }
                     original = text
                     Toast.makeText(this, "保存しました", Toast.LENGTH_SHORT).show()
                     updateInfo()
+                    onSaved?.invoke()
                 } catch (e: Exception) {
                     Toast.makeText(this, "保存に失敗しました: " + e.message, Toast.LENGTH_LONG).show()
                 }
             }
-            else -> saveAsDialog()
+            else -> saveAsDialog(onSaved)
         }
     }
 
-    private fun saveAsDialog() {
+    private fun saveAsDialog(onSaved: (() -> Unit)? = null) {
         val input = EditText(this).apply {
             setText(if (displayName == "無題.txt") "新規テキスト.txt" else displayName)
             setSelection(text.length)
@@ -280,8 +473,8 @@ class TextEditActivity : AppCompatActivity() {
             .setSingleChoiceItems(folders, 0) { _, which -> folderIndex = which }
             .setPositiveButton("保存") { _, _ ->
                 val name = input.text.toString().trim()
-                if (name.isEmpty()) {
-                    Toast.makeText(this, "ファイル名を入力してください", Toast.LENGTH_SHORT).show()
+                if (name.isEmpty() || name.contains('/') || name.contains('\\') || name == "." || name == "..") {
+                    Toast.makeText(this, "ファイル名を確認してください", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
                 val dir = if (startDir != null) {
@@ -303,28 +496,35 @@ class TextEditActivity : AppCompatActivity() {
                     AlertDialog.Builder(this)
                         .setTitle("上書きしますか？")
                         .setMessage("「${target.name}」は既に存在します。上書きしますか？")
-                        .setPositiveButton("上書きする") { _, _ -> writeTo(target) }
+                        .setPositiveButton("上書きする") { _, _ -> writeTo(target, onSaved) }
                         .setNegativeButton("キャンセル", null)
                         .show()
                 } else {
-                    writeTo(target)
+                    writeTo(target, onSaved)
                 }
             }
             .setNegativeButton("キャンセル", null)
             .show()
     }
 
-    private fun writeTo(target: File) {
+    private fun writeTo(target: File, onSaved: (() -> Unit)? = null) {
+        val text = editor.text.toString()
+        val bytes = encode(text)
+        if (bytes == null) {
+            Toast.makeText(this, "この文字コード（${charsetLabel()}）では保存できない文字が含まれています", Toast.LENGTH_LONG).show()
+            return
+        }
         try {
             target.parentFile?.mkdirs()
-            target.writeBytes(encode(editor.text.toString()))
+            target.writeBytes(bytes)
             file = target
             uri = null
             displayName = target.name
-            original = editor.text.toString()
+            original = text
             titleView.text = displayName
             Toast.makeText(this, "保存しました: ${target.absolutePath}", Toast.LENGTH_LONG).show()
             updateInfo()
+            onSaved?.invoke()
         } catch (e: Exception) {
             Toast.makeText(this, "保存に失敗しました: " + e.message, Toast.LENGTH_LONG).show()
         }
@@ -337,7 +537,7 @@ class TextEditActivity : AppCompatActivity() {
             AlertDialog.Builder(this)
                 .setTitle("保存していない変更があります")
                 .setMessage("新規作成する前に保存しますか？")
-                .setPositiveButton("保存する") { _, _ -> save(); resetNew() }
+                .setPositiveButton("保存する") { _, _ -> save { resetNew() } }
                 .setNegativeButton("保存しない") { _, _ -> resetNew() }
                 .setNeutralButton("キャンセル", null)
                 .show()
@@ -352,6 +552,7 @@ class TextEditActivity : AppCompatActivity() {
         displayName = "無題.txt"
         charset = Charsets.UTF_8
         hasBom = false
+        bomBytes = bomFor(charset)
         original = ""
         applyingHistory = true
         editor.setText("")
@@ -378,7 +579,7 @@ class TextEditActivity : AppCompatActivity() {
                     AlertDialog.Builder(this)
                         .setTitle("保存していない変更があります")
                         .setMessage("開く前に保存しますか？")
-                        .setPositiveButton("保存する") { _, _ -> save(); loadFile(texts[which]) }
+                        .setPositiveButton("保存する") { _, _ -> save { loadFile(texts[which]) } }
                         .setNegativeButton("保存しない") { _, _ -> loadFile(texts[which]) }
                         .setNeutralButton("キャンセル", null)
                         .show()
@@ -434,7 +635,10 @@ class TextEditActivity : AppCompatActivity() {
             Toast.makeText(this, "見つかりませんでした", Toast.LENGTH_SHORT).show()
             return
         }
-        editor.setText(text.replace(query, replaceInput.text.toString()))
+        val sel = editor.selectionStart.coerceAtLeast(0)
+        val newText = text.replace(query, replaceInput.text.toString())
+        editor.text.replace(0, text.length, newText)
+        editor.setSelection(sel.coerceAtMost(newText.length))
         Toast.makeText(this, "${count}件置換しました", Toast.LENGTH_SHORT).show()
     }
 
@@ -463,11 +667,44 @@ class TextEditActivity : AppCompatActivity() {
                     4 -> { fontSize = (fontSize - 2f).coerceAtLeast(10f); editor.textSize = fontSize }
                     5 -> toggleWrap()
                     6 -> editor.showLineNumbers = !editor.showLineNumbers
-                    7 -> file?.let { ViewerUtil.share(this, it) } ?: Toast.makeText(this, "先に保存してください", Toast.LENGTH_SHORT).show()
-                    8 -> file?.let { ViewerUtil.openWithOther(this, it) } ?: Toast.makeText(this, "先に保存してください", Toast.LENGTH_SHORT).show()
+                    7 -> shareCurrent()
+                    8 -> openWithOtherCurrent()
                 }
             }
             .show()
+    }
+
+    private fun shareCurrent() {
+        val f = file
+        val u = uri
+        when {
+            f != null -> ViewerUtil.share(this, f)
+            u != null -> {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, u)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, "共有"))
+            }
+            else -> Toast.makeText(this, "先に保存してください", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openWithOtherCurrent() {
+        val f = file
+        val u = uri
+        when {
+            f != null -> ViewerUtil.openWithOther(this, f)
+            u != null -> {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(u, "text/plain")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, "他のアプリで開く"))
+            }
+            else -> Toast.makeText(this, "先に保存してください", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun toggleWrap() {
@@ -481,35 +718,43 @@ class TextEditActivity : AppCompatActivity() {
             hScroll.addView(editor, android.widget.FrameLayout.LayoutParams(-2, -1))
             scrollWrap.addView(hScroll, android.widget.FrameLayout.LayoutParams(-1, -2))
         }
+        editor.requestFocus()
     }
 
     private fun undo() {
         if (undoStack.isEmpty()) return
-        redoStack.addLast(editor.text.toString())
+        val e = undoStack.removeLast()
         applyingHistory = true
-        editor.setText(undoStack.removeLast())
+        editor.text.replace(e.start, e.start + e.inserted.length, e.removed)
         applyingHistory = false
-        editor.setSelection(editor.text.length)
+        redoStack.addLast(e)
+        editor.setSelection(e.selBefore.coerceIn(0, editor.text.length))
     }
 
     private fun redo() {
         if (redoStack.isEmpty()) return
-        undoStack.addLast(editor.text.toString())
+        val e = redoStack.removeLast()
         applyingHistory = true
-        editor.setText(redoStack.removeLast())
+        editor.text.replace(e.start, e.start + e.removed.length, e.inserted)
         applyingHistory = false
-        editor.setSelection(editor.text.length)
+        undoStack.addLast(e)
+        editor.setSelection((e.start + e.inserted.length).coerceIn(0, editor.text.length))
     }
 
     // ---------- その他 ----------
 
     private fun isDirty(): Boolean = editor.text.toString() != original
 
+    private fun charsetLabel(): String = when (charset.name()) {
+        "UTF-8" -> "UTF-8"
+        "UTF-16LE", "UTF-16BE" -> "UTF-16"
+        else -> "Shift_JIS"
+    }
+
     private fun updateInfo() {
         val text = editor.text.toString()
         val lines = if (text.isEmpty()) 1 else text.count { it == '\n' } + 1
-        val enc = if (charset == Charsets.UTF_8) "UTF-8" else "Shift_JIS"
-        infoView.text = "${if (isDirty()) "● 変更あり　" else ""}${text.length}文字 / ${lines}行 / $enc"
+        infoView.text = "${if (isDirty()) "● 変更あり　" else ""}${text.length}文字 / ${lines}行 / ${charsetLabel()}"
     }
 
     @Deprecated("Deprecated in Java")
@@ -518,7 +763,7 @@ class TextEditActivity : AppCompatActivity() {
             AlertDialog.Builder(this)
                 .setTitle("保存していない変更があります")
                 .setMessage("変更を保存しますか？")
-                .setPositiveButton("保存する") { _, _ -> save(); if (!isDirty()) finish() }
+                .setPositiveButton("保存する") { _, _ -> save { finish() } }
                 .setNegativeButton("保存しない") { _, _ -> finish() }
                 .setNeutralButton("キャンセル", null)
                 .show()
