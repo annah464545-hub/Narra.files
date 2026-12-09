@@ -533,6 +533,11 @@ class MainActivity : AppCompatActivity() {
                 intent.putExtra("path", file.absolutePath)
                 startActivity(intent)
             }
+            // 内蔵プレイヤー（ExoPlayer）が再生できない形式は他のアプリに渡す
+            Util.extOf(file) in setOf("avi", "wmv", "flv") -> {
+                toastLong("この形式は内蔵プレイヤーで再生できないため、他のアプリで開きます")
+                openWithOther(file)
+            }
             Util.isVideo(file) -> {
                 val intent = Intent(this, VideoPlayerActivity::class.java)
                 intent.putExtra("path", file.absolutePath)

@@ -1,6 +1,7 @@
 package com.narra.files
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -9,10 +10,17 @@ import java.io.File
 
 object ViewerUtil {
 
-    // 同じフォルダ内の同種ファイルを名前順に返す
-    fun siblingsOf(file: File, predicate: (File) -> Boolean): List<File> {
+    // 同じフォルダ内の同種ファイルを、一覧画面の現在の並び順で返す
+    fun siblingsOf(context: Context, file: File, predicate: (File) -> Boolean): List<File> {
         val parent = file.parentFile ?: return listOf(file)
-        val list = parent.listFiles()?.filter { it.isFile && predicate(it) }?.sortedBy { it.name.lowercase() }
+        // MainActivity.sorted() と同じ比較（対象はファイルのみなのでフォルダ優先は不要）
+        val comparator = when (Prefs(context).sortMode) {
+            1 -> compareByDescending<File> { it.lastModified() }
+            2 -> compareByDescending<File> { it.length() }
+            3 -> compareBy<File> { Util.extOf(it) }.thenBy { it.name.lowercase() }
+            else -> compareBy<File> { it.name.lowercase() }
+        }
+        val list = parent.listFiles()?.filter { it.isFile && predicate(it) }?.sortedWith(comparator)
         return if (list.isNullOrEmpty()) listOf(file) else list
     }
 

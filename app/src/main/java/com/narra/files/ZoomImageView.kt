@@ -14,6 +14,9 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
     var onSwipeLeft: (() -> Unit)? = null
     var onSwipeRight: (() -> Unit)? = null
     var onTap: (() -> Unit)? = null
+    // 拡大率が変わるたびに呼ばれる（PDFの高解像度再描画などに使う）
+    var onScaleChanged: ((Float) -> Unit)? = null
+    val currentScale: Float get() = scale
 
     private val matrix = Matrix()
     private var baseScale = 1f
@@ -33,6 +36,7 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
             scale = newScale
             clamp()
             applyMatrix()
+            onScaleChanged?.invoke(scale)
             return true
         }
     })
@@ -54,10 +58,13 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
                 clamp()
                 applyMatrix()
             }
+            onScaleChanged?.invoke(scale)
             return true
         }
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+            // ピンチ中はパンとして扱わない（拡大と移動が競合するため）
+            if (scaleDetector.isInProgress || e2.pointerCount > 1) return false
             if (scale > 1.01f) {
                 transX -= distanceX
                 transY -= distanceY
@@ -85,12 +92,37 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
         scaleType = ScaleType.MATRIX
     }
 
+    // 次に設定される画像で現在の拡大率と表示中心を保つ（高解像度への差し替え用）
+    private var preserveZoomOnNextImage = false
+
+    fun setImageDrawablePreservingZoom(drawable: Drawable?) {
+        preserveZoomOnNextImage = true
+        setImageDrawable(drawable)
+    }
+
     override fun setImageDrawable(drawable: Drawable?) {
+        // 差し替え前の「画面中心にある画像上の位置」を割合で覚えておく
+        val keepZoom = preserveZoomOnNextImage && drawable != null && imgW > 0 && width > 0
+        val centerFracX = if (keepZoom) (width / 2f - transX) / (imgW * baseScale * scale) else 0f
+        val centerFracY = if (keepZoom) (height / 2f - transY) / (imgH * baseScale * scale) else 0f
+        val keptScale = scale
+        preserveZoomOnNextImage = false
         super.setImageDrawable(drawable)
         if (drawable != null) {
             imgW = drawable.intrinsicWidth.toFloat()
             imgH = drawable.intrinsicHeight.toFloat()
-            post { resetZoom() }
+            if (keepZoom && imgW > 0 && imgH > 0) {
+                post {
+                    baseScale = minOf(width / imgW, height / imgH)
+                    scale = keptScale
+                    transX = width / 2f - centerFracX * imgW * baseScale * scale
+                    transY = height / 2f - centerFracY * imgH * baseScale * scale
+                    clamp()
+                    applyMatrix()
+                }
+            } else {
+                post { resetZoom() }
+            }
         }
     }
 
@@ -125,6 +157,17 @@ class ZoomImageView(context: Context) : AppCompatImageView(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        resetZoom()
+        if (oldw <= 0 || oldh <= 0 || imgW <= 0 || imgH <= 0) {
+            resetZoom()
+            return
+        }
+        // 回転などでサイズが変わっても、拡大率と表示中心の位置を保つ
+        val centerFracX = (oldw / 2f - transX) / (imgW * baseScale * scale)
+        val centerFracY = (oldh / 2f - transY) / (imgH * baseScale * scale)
+        baseScale = minOf(w / imgW, h / imgH)
+        transX = w / 2f - centerFracX * imgW * baseScale * scale
+        transY = h / 2f - centerFracY * imgH * baseScale * scale
+        clamp()
+        applyMatrix()
     }
 }

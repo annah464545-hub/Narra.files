@@ -24,13 +24,14 @@ class VideoPlayerActivity : AppCompatActivity() {
     private lateinit var titleView: TextView
     private var files: List<File> = emptyList()
     private var wasPlaying = false
+    private var errorHandled = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val path = intent.getStringExtra("path") ?: run { finish(); return }
         val start = File(path)
-        files = ViewerUtil.siblingsOf(start) { Util.isVideo(it) }
+        files = ViewerUtil.siblingsOf(this, start) { Util.isVideo(it) }
         val startIndex = savedInstanceState?.getInt("index")
             ?: files.indexOfFirst { it.absolutePath == start.absolutePath }.coerceAtLeast(0)
         val startPosition = savedInstanceState?.getLong("position") ?: 0L
@@ -55,8 +56,12 @@ class VideoPlayerActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             titleView.setPadding(dp(10), bars.top + dp(6), dp(10), dp(6))
+            // シークバーがジェスチャー領域に張り付かないよう下側に余白を入れる
+            playerView.setPadding(0, 0, 0, bars.bottom)
             insets
         }
+        // タイトルバーはコントローラと一緒に表示・非表示する
+        playerView.setControllerVisibilityListener { visibility -> titleView.visibility = visibility }
         setContentView(root)
 
         val exo = ExoPlayer.Builder(this).build()
@@ -72,9 +77,15 @@ class VideoPlayerActivity : AppCompatActivity() {
                 updateTitle()
             }
             override fun onPlayerError(error: PlaybackException) {
+                if (errorHandled) return
+                errorHandled = true
                 val i = exo.currentMediaItemIndex
-                val name = files.getOrNull(i)?.name ?: ""
+                val file = files.getOrNull(i)
+                val name = file?.name ?: ""
                 Toast.makeText(this@VideoPlayerActivity, "再生できませんでした: $name", Toast.LENGTH_LONG).show()
+                // 黒画面のままにせず、他のアプリで開く選択肢を出す
+                if (file != null) ViewerUtil.openWithOther(this@VideoPlayerActivity, file)
+                finish()
             }
         })
         exo.prepare()

@@ -8,10 +8,13 @@ import android.os.Looper
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -48,7 +51,7 @@ class AudioPlayerActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         val path = intent.getStringExtra("path") ?: run { finish(); return }
         val start = File(path)
-        files = ViewerUtil.siblingsOf(start) { Util.isAudio(it) }
+        files = ViewerUtil.siblingsOf(this, start) { Util.isAudio(it) }
         val startIndex = savedInstanceState?.getInt("index")
             ?: files.indexOfFirst { it.absolutePath == start.absolutePath }.coerceAtLeast(0)
         val startPosition = savedInstanceState?.getLong("position") ?: 0L
@@ -57,7 +60,14 @@ class AudioPlayerActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(24), dp(24), dp(24), dp(24))
+        }
+        // 横向きや大きな文字でも操作部に届くようスクロール可能にする
+        val scroll = ScrollView(this).apply { isFillViewport = true }
+        scroll.addView(root, ScrollView.LayoutParams(-1, -2))
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            scroll.setPadding(dp(24) + bars.left, dp(24) + bars.top, dp(24) + bars.right, dp(24) + bars.bottom)
+            insets
         }
         val disc = TextView(this).apply {
             text = "♪"
@@ -105,7 +115,7 @@ class AudioPlayerActivity : AppCompatActivity() {
             setOnClickListener { currentFile()?.let { ViewerUtil.openWithOther(this@AudioPlayerActivity, it) } }
         })
         root.addView(sub, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        setContentView(root)
+        setContentView(scroll)
 
         val exo = ExoPlayer.Builder(this).build()
         player = exo
@@ -113,7 +123,7 @@ class AudioPlayerActivity : AppCompatActivity() {
         exo.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { updateTitle() }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                playButton.text = if (isPlaying) "⏸ 一時停止" else "▶ 再生"
+                updatePlayButton()
             }
             override fun onPlayerError(error: PlaybackException) {
                 val name = currentFile()?.name ?: ""
@@ -142,6 +152,16 @@ class AudioPlayerActivity : AppCompatActivity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun updatePlayButton() {
+        playButton.text = if (player?.isPlaying == true) "⏸ 一時停止" else "▶ 再生"
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 戻ってきたときに表示が実際の再生状態とずれないよう合わせ直す
+        if (::playButton.isInitialized) updatePlayButton()
+    }
 
     private fun currentFile(): File? {
         val i = player?.currentMediaItemIndex ?: return null
