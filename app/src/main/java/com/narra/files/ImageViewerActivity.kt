@@ -80,6 +80,28 @@ class ImageViewerActivity : AppCompatActivity() {
     private fun showCurrent() {
         val file = files[index]
         titleView.text = "${file.name}  (${index + 1}/${files.size})"
+        val ext = Util.extOf(file)
+        if (ext == "gif" || ext == "webp") {
+            pool.execute {
+                val drawable = try {
+                    val source = android.graphics.ImageDecoder.createSource(file)
+                    android.graphics.ImageDecoder.decodeDrawable(source)
+                } catch (e: Exception) {
+                    null
+                }
+                runOnUiThread {
+                    if (!isFinishing) {
+                        if (drawable != null) {
+                            imageView.setImageDrawable(drawable)
+                            (drawable as? android.graphics.drawable.AnimatedImageDrawable)?.start()
+                        } else {
+                            titleView.text = "${file.name}（表示できませんでした）"
+                        }
+                    }
+                }
+            }
+            return
+        }
         pool.execute {
             val bmp = try {
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
