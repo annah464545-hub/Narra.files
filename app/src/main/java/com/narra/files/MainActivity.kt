@@ -847,7 +847,7 @@ class MainActivity : AppCompatActivity() {
         workPool.execute {
             val dir = File(Environment.getExternalStorageDirectory(), "Download/NarraBackup")
             dir.mkdirs()
-            val dest = Util.uniqueName(dir, label.replace(Regex("[^\w -]"), "_") + ".apk")
+            val dest = Util.uniqueName(dir, label.replace(Regex("[^\\w -]"), "_") + ".apk")
             val ok = FileOps.copyRaw(File(app.sourceDir), dest, update, java.util.concurrent.atomic.AtomicBoolean(false))
             runOnUiThread {
                 dialog.dismiss()
