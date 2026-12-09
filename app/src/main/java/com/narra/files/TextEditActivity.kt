@@ -147,7 +147,14 @@ class TextEditActivity : AppCompatActivity() {
         })
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            val cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            // 横向きでカメラの穴に文字が重ならないよう、左右はカットアウト分も空ける
+            v.setPadding(
+                maxOf(bars.left, cut.left),
+                maxOf(bars.top, cut.top),
+                maxOf(bars.right, cut.right),
+                bars.bottom
+            )
             insets
         }
 

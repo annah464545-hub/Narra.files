@@ -109,6 +109,8 @@ class ImageViewerActivity : AppCompatActivity() {
             val v = if (topBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             topBar.visibility = v
             bottomBar.visibility = v
+            // 出し直したら、3秒後にまた自動で消す
+            if (v == View.VISIBLE) handler.postDelayed(hideBars, 3000)
         }
 
         setContentView(root)
@@ -152,6 +154,10 @@ class ImageViewerActivity : AppCompatActivity() {
         if (next in files.indices) {
             index = next
             showCurrent()
+            if (topBar.visibility == View.VISIBLE) {
+                handler.removeCallbacks(hideBars)
+                handler.postDelayed(hideBars, 3000)
+            }
         }
     }
 
