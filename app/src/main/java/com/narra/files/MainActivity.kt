@@ -528,6 +528,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun openFile(file: File) {
         when {
+            Util.isImage(file) -> {
+                val intent = Intent(this, ImageViewerActivity::class.java)
+                intent.putExtra("path", file.absolutePath)
+                startActivity(intent)
+            }
+            Util.isVideo(file) -> {
+                val intent = Intent(this, VideoPlayerActivity::class.java)
+                intent.putExtra("path", file.absolutePath)
+                startActivity(intent)
+            }
+            Util.isAudio(file) -> {
+                val intent = Intent(this, AudioPlayerActivity::class.java)
+                intent.putExtra("path", file.absolutePath)
+                startActivity(intent)
+            }
+            Util.extOf(file) == "pdf" -> {
+                val intent = Intent(this, PdfViewerActivity::class.java)
+                intent.putExtra("path", file.absolutePath)
+                startActivity(intent)
+            }
             Util.isText(file) -> {
                 AlertDialog.Builder(this)
                     .setTitle(file.name)
