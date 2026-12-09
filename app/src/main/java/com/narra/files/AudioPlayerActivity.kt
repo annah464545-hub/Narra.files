@@ -63,7 +63,7 @@ class AudioPlayerActivity : AppCompatActivity() {
         }
         // 横向きや大きな文字でも操作部に届くようスクロール可能にする
         val scroll = ScrollView(this).apply { isFillViewport = true }
-        scroll.addView(root, ScrollView.LayoutParams(-1, -2))
+        scroll.addView(root, android.widget.FrameLayout.LayoutParams(-1, -2))
         ViewCompat.setOnApplyWindowInsetsListener(scroll) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             scroll.setPadding(dp(24) + bars.left, dp(24) + bars.top, dp(24) + bars.right, dp(24) + bars.bottom)

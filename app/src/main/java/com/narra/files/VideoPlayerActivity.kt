@@ -61,7 +61,7 @@ class VideoPlayerActivity : AppCompatActivity() {
             insets
         }
         // タイトルバーはコントローラと一緒に表示・非表示する
-        playerView.setControllerVisibilityListener { visibility -> titleView.visibility = visibility }
+        playerView.setControllerVisibilityListener(androidx.media3.ui.PlayerView.ControllerVisibilityListener { visibility -> titleView.visibility = visibility })
         setContentView(root)
 
         val exo = ExoPlayer.Builder(this).build()
