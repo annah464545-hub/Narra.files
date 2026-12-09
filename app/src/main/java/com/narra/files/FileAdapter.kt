@@ -165,6 +165,15 @@ class FileAdapter(
         holder.icon.visibility = View.VISIBLE
         holder.thumb.visibility = View.GONE
         holder.thumb.setImageBitmap(null)
+        // サムネイルの横幅を独自アイコン（正方形フィット）の幅に揃える
+        val thumbLp = holder.thumb.layoutParams as FrameLayout.LayoutParams
+        if (gridMode) {
+            thumbLp.width = dp(80); thumbLp.height = dp(80)
+        } else {
+            thumbLp.width = -1; thumbLp.height = -1
+        }
+        thumbLp.gravity = android.view.Gravity.CENTER
+        holder.thumb.layoutParams = thumbLp
         val thumbPad = (4 * holder.itemView.context.resources.displayMetrics.density).toInt()
         holder.thumb.setPadding(thumbPad, thumbPad, thumbPad, thumbPad)
         holder.thumb.tag = file.absolutePath
