@@ -28,6 +28,7 @@ class FileAdapter(
     var items: List<File> = emptyList()
     var selected: Set<String> = emptySet()
     var gridMode: Boolean = false
+    var titleOf: (File) -> String = { it.name }
     var subtitleOf: (File) -> String = { f ->
         if (f.isDirectory) {
             val n = f.list()?.size ?: 0
@@ -153,7 +154,7 @@ class FileAdapter(
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val file = items[position]
         val isSelected = selected.contains(file.absolutePath)
-        holder.name.text = file.name
+        holder.name.text = titleOf(file)
         holder.sub.text = subtitleOf(file)
         holder.check.visibility = if (isSelected) View.VISIBLE else View.GONE
         holder.root.setBackgroundColor(if (isSelected) 0x331565C0 else Color.TRANSPARENT)

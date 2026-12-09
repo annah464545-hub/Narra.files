@@ -416,6 +416,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun reload() {
         val dir = currentDir ?: return
+        adapter.titleOf = { it.name }
         adapter.subtitleOf = { f ->
             if (f.isDirectory) {
                 val n = f.list()?.size ?: 0
@@ -899,6 +900,7 @@ class MainActivity : AppCompatActivity() {
                 homeView.visibility = View.GONE
                 recycler.visibility = View.VISIBLE
                 pathScroll.visibility = View.GONE
+                adapter.titleOf = { it.name }
                 adapter.subtitleOf = { f -> f.absolutePath }
                 adapter.items = results.sortedBy { it.name.lowercase() }
                 adapter.notifyDataSetChanged()
@@ -926,9 +928,15 @@ class MainActivity : AppCompatActivity() {
     private fun reloadTrash() {
         val entries = Trash.entries(this)
         val byPath = entries.associateBy { it.trashPath }
+        adapter.titleOf = { f -> byPath[f.absolutePath]?.name ?: f.name }
         adapter.subtitleOf = { f ->
             val e = byPath[f.absolutePath]
-            if (e != null) "元の場所: ${e.originalPath}  ·  ${Util.formatSize(e.size)}" else Util.formatSize(f.length())
+            when {
+                e == null -> Util.formatSize(f.length())
+                e.originalPath.isNotEmpty() -> "元の場所: ${e.originalPath}  ·  ${Util.formatSize(e.size)}"
+                e.size >= 0 -> "元の場所の記録なし（Downloadへ復元）  ·  ${Util.formatSize(e.size)}"
+                else -> "元の場所の記録なし（Downloadへ復元）  ·  フォルダ"
+            }
         }
         adapter.items = entries.map { File(it.trashPath) }
         adapter.notifyDataSetChanged()
@@ -941,7 +949,7 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle(entry.name)
             .setMessage(if (entry.originalPath.isNotEmpty()) "元の場所: ${entry.originalPath}" else "元の場所の記録がないため、Downloadフォルダに復元します")
-            .setItems(arrayOf("元の場所に復元", "完全に削除")) { _, which ->
+            .setItems(arrayOf(if (entry.originalPath.isNotEmpty()) "元の場所に復元" else "Downloadに復元", "完全に削除")) { _, which ->
                 if (which == 0) {
                     val (dialog, update) = showProgress("復元中")
                     workPool.execute {

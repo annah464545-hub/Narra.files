@@ -49,21 +49,31 @@ object FileOps {
         return file.delete()
     }
 
-    /** 同一ボリュームなら rename、だめならコピー＋削除 */
+    /** 同一ボリュームなら rename、だめならコピー＋削除。コピーが途中で失敗したら中途半端なコピーは残さない */
     fun moveRaw(src: File, dest: File, progress: (String) -> Unit): Boolean {
         dest.parentFile?.mkdirs()
         if (src.renameTo(dest)) return true
         val ok = copyRaw(src, dest, progress, AtomicBoolean(false))
-        if (ok) deleteRaw(src)
-        return ok
+        if (!ok) {
+            deleteRaw(dest)
+            return false
+        }
+        if (!deleteRaw(src)) {
+            // 元を消せないまま両方残ると「復元したのにゴミ箱にも残る」状態になるため、コピー側を取り消す
+            deleteRaw(dest)
+            return false
+        }
+        return dest.exists()
     }
 
     fun copyRaw(src: File, dest: File, progress: (String) -> Unit, cancel: AtomicBoolean): Boolean {
         if (cancel.get()) return false
         if (src.isDirectory) {
             dest.mkdirs()
+            if (!dest.isDirectory) return false
+            val children = src.listFiles() ?: return false
             var allOk = true
-            src.listFiles()?.forEach { child ->
+            children.forEach { child ->
                 if (cancel.get()) return false
                 if (!copyRaw(child, File(dest, child.name), progress, cancel)) allOk = false
             }
@@ -84,8 +94,13 @@ object FileOps {
                 }
             }
             dest.setLastModified(src.lastModified())
+            if (dest.length() != src.length()) {
+                dest.delete()
+                return false
+            }
             true
         } catch (e: Exception) {
+            dest.delete()
             false
         }
     }
@@ -132,8 +147,10 @@ object FileOps {
             val ok = if (move) {
                 if (src.renameTo(dest)) true else {
                     val c = copyRaw(src, dest, progress, cancel)
-                    if (c) deleteRaw(src)
-                    c
+                    if (c && !deleteRaw(src)) {
+                        deleteRaw(dest)
+                        false
+                    } else c
                 }
             } else {
                 copyRaw(src, dest, progress, cancel)

@@ -19,26 +19,38 @@ object Trash {
 
     fun trashDirFor(path: String): File = File(Util.volumeRootOf(path), ".NarraTrash")
 
-    @Synchronized
-    fun entries(context: Context): List<TrashEntry> {
-        val f = indexFile(context)
-        if (!f.exists()) return emptyList()
+    // 索引ファイルだけを読む（ゴミ箱フォルダの走査はしない）。索引が無い場合は空。
+    private fun loadIndex(context: Context): MutableList<TrashEntry> {
         val out = mutableListOf<TrashEntry>()
-        f.readLines().forEach { line ->
-            val p = line.split("\t")
-            if (p.size >= 4) {
-                val tp = p[0]
-                if (File(tp).exists()) {
-                    out.add(TrashEntry(tp, p[1], p[2].toLongOrNull() ?: 0L, p[3].toLongOrNull() ?: 0L))
+        val f = indexFile(context)
+        if (!f.exists()) return out
+        try {
+            f.readLines().forEach { line ->
+                val p = line.split("\t")
+                if (p.size >= 4) {
+                    val tp = p[0]
+                    if (File(tp).exists()) {
+                        out.add(TrashEntry(tp, p[1], p[2].toLongOrNull() ?: 0L, p[3].toLongOrNull() ?: 0L))
+                    }
                 }
             }
+        } catch (e: Exception) {
+            // 索引が読めなくても、ゴミ箱フォルダの走査で拾えるようにする
         }
-        // 索引に無いゴミ箱ファイル（索引が失われた場合など）も拾って復元できるようにする
+        return out
+    }
+
+    @Synchronized
+    fun entries(context: Context): List<TrashEntry> {
+        val out = loadIndex(context)
+        // 索引に無いゴミ箱ファイル（索引ファイル自体が失われた場合など）も拾って復元できるようにする
         val known = out.map { it.trashPath }.toSet()
         trashDirs().forEach { dir ->
             dir.listFiles()?.forEach { f ->
                 if (f.absolutePath !in known) {
-                    out.add(TrashEntry(f.absolutePath, "", f.lastModified(), FileOps.sizeOf(f)))
+                    // フォルダのサイズ計算は重いので走査時は行わない（-1 = 不明）
+                    val sz = if (f.isFile) f.length() else -1L
+                    out.add(TrashEntry(f.absolutePath, "", f.lastModified(), sz))
                 }
             }
         }
@@ -55,15 +67,26 @@ object Trash {
         return dirs.filter { it.isDirectory }
     }
 
+    // 索引を保存する。途中で止まっても索引が壊れないよう、一時ファイルへ書いてから置き換える。
+    // 元の場所の記録がある項目だけを索引に残す（記録の無い項目は走査で毎回拾う）。
     @Synchronized
     private fun save(context: Context, list: List<TrashEntry>) {
         val f = indexFile(context)
         val sb = StringBuilder()
-        list.forEach { e ->
+        list.filter { it.originalPath.isNotEmpty() }.forEach { e ->
             sb.append(e.trashPath).append("\t").append(e.originalPath).append("\t")
                 .append(e.deletedAt).append("\t").append(e.size).append("\n")
         }
-        f.writeText(sb.toString())
+        try {
+            val tmp = File(f.parentFile, f.name + ".tmp")
+            tmp.writeText(sb.toString())
+            if (!tmp.renameTo(f)) {
+                f.writeText(sb.toString())
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            try { f.writeText(sb.toString()) } catch (e2: Exception) { }
+        }
     }
 
     /** ファイル/フォルダをゴミ箱へ移動する。成功したら true */
@@ -73,11 +96,14 @@ object Trash {
         val stamp = System.currentTimeMillis()
         val dest = Util.uniqueName(dir, stamp.toString() + "_" + file.name)
         val size = FileOps.sizeOf(file)
+        val originalPath = file.absolutePath
         val ok = FileOps.moveRaw(file, dest, progress)
         if (ok) {
-            val list = entries(context).toMutableList()
-            list.add(TrashEntry(dest.absolutePath, file.absolutePath, stamp, size))
-            save(context, list)
+            synchronized(this) {
+                val list = loadIndex(context)
+                list.add(TrashEntry(dest.absolutePath, originalPath, stamp, size))
+                save(context, list)
+            }
         }
         return ok
     }
@@ -94,7 +120,7 @@ object Trash {
             dest = if (d.exists()) Util.uniqueName(d.parentFile ?: d, d.name) else d
         }
         var ok = dest != null && FileOps.moveRaw(src, dest, progress)
-        if (!ok) {
+        if (!ok && src.exists()) {
             // 元の場所へ戻せない場合はDownloadフォルダへ復元する
             val dl = android.os.Environment.getExternalStoragePublicDirectory(
                 android.os.Environment.DIRECTORY_DOWNLOADS
@@ -105,9 +131,11 @@ object Trash {
             if (ok) result = 2
         }
         if (ok) {
-            val list = entries(context).toMutableList()
-            list.removeAll { it.trashPath == entry.trashPath }
-            save(context, list.filter { it.originalPath.isNotEmpty() })
+            synchronized(this) {
+                val list = loadIndex(context)
+                list.removeAll { it.trashPath == entry.trashPath }
+                save(context, list)
+            }
             return result
         }
         return 0
@@ -117,9 +145,11 @@ object Trash {
         val f = File(entry.trashPath)
         val ok = FileOps.deleteRaw(f)
         if (ok || !f.exists()) {
-            val list = entries(context).toMutableList()
-            list.removeAll { it.trashPath == entry.trashPath }
-            save(context, list)
+            synchronized(this) {
+                val list = loadIndex(context)
+                list.removeAll { it.trashPath == entry.trashPath }
+                save(context, list)
+            }
             return true
         }
         return false
