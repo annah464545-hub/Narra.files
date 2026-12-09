@@ -68,7 +68,11 @@ class MainActivity : AppCompatActivity() {
     private var categoryTitle: String = ""
     private var categoryExts: Set<String> = emptySet()
     private var categoryGen: Int = 0
+    private var categoryCancel: AtomicBoolean? = null
     private var panelKind: String = ""
+    private var panelGen: Int = 0
+    private var panelLoading: Boolean = false
+    private var panelDirty: Boolean = false
 
     private val workPool = Executors.newSingleThreadExecutor()
 
@@ -79,6 +83,14 @@ class MainActivity : AppCompatActivity() {
     private val ARCHIVE_EXTS = setOf("zip", "7z", "rar", "tar", "gz", "bz2", "xz", "tgz")
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    // タップしたことが分かる波紋（押しても反応しないように見えるのを防ぐ）
+    private fun selectableBg(): android.graphics.drawable.Drawable? {
+        val tv = android.util.TypedValue()
+        return if (theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true)) {
+            getDrawable(tv.resourceId)
+        } else null
+    }
 
     private class RingView(context: android.content.Context, private val percent: Int) : View(context) {
         private val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -130,6 +142,8 @@ class MainActivity : AppCompatActivity() {
                 "apps" -> showApps()
                 "analyzer" -> showAnalyzer()
                 "cleaner" -> showCleaner()
+                "bookmarks" -> showBookmarks()
+                "recents" -> showRecents()
                 else -> showHome()
             }
             "TRASH" -> showTrash()
@@ -143,11 +157,18 @@ class MainActivity : AppCompatActivity() {
             Screen.BROWSE -> reload()
             Screen.HOME -> buildHome()
             Screen.CATEGORY, Screen.SEARCH -> refreshAfterListOp()
-            Screen.PANEL -> when (panelKind) {
-                "apps" -> showApps()
-                "analyzer" -> showAnalyzer()
-                "cleaner" -> showCleaner()
-                else -> { }
+            Screen.PANEL -> {
+                // 読み込み中は二重に走らせない。外部画面から戻って内容が古くなったときだけ読み直す
+                if (!panelLoading && panelDirty) {
+                    when (panelKind) {
+                        "apps" -> showApps()
+                        "analyzer" -> showAnalyzer()
+                        "cleaner" -> showCleaner()
+                        "bookmarks" -> showBookmarks()
+                        "recents" -> showRecents()
+                        else -> { }
+                    }
+                }
             }
             else -> { }
         }
@@ -202,25 +223,20 @@ class MainActivity : AppCompatActivity() {
         }
         topBar.addView(drawerBtn)
         topBar.addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
-        fun topBtn(label: String, action: () -> Unit): Button {
-            val b = Button(this).apply {
-                text = label
-                setTextColor(Color.WHITE)
-                setBackgroundColor(Color.TRANSPARENT)
-                textSize = 12f
-                minWidth = 0
-                minimumWidth = 0
-                minHeight = 0
-                minimumHeight = 0
-                setPadding(dp(6), dp(2), dp(6), dp(2))
+        fun topIconBtn(type: String, desc: String, action: () -> Unit) {
+            val b = FrameLayout(this).apply {
+                contentDescription = desc
+                background = selectableBg()
+                isClickable = true
+                isFocusable = true
                 setOnClickListener { action() }
+                addView(PictoView(context, type), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
             }
-            topBar.addView(b)
-            return b
+            topBar.addView(b, LinearLayout.LayoutParams(dp(42), dp(40)))
         }
-        topBtn("検索") { if (screen == Screen.BROWSE) showSearchDialog() else showGlobalSearchDialog() }
-        topBtn("表示") { toggleGrid() }
-        topBtn("メニュー") { showMainMenu() }
+        topIconBtn("search", "検索") { if (screen == Screen.BROWSE) showSearchDialog() else showGlobalSearchDialog() }
+        topIconBtn("apps", "表示切り替え") { toggleGrid() }
+        topIconBtn("sliders", "メニュー") { showMainMenu() }
         root.addView(topBar, LinearLayout.LayoutParams(-1, -2))
 
         pathScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
@@ -346,6 +362,8 @@ class MainActivity : AppCompatActivity() {
         drawerScroll = ScrollView(this).apply {
             addView(drawerPanel)
             visibility = View.GONE
+            // パネルの余白部分をタップしたら閉じる
+            setOnClickListener { closeDrawer() }
         }
         outer.addView(drawerScroll, FrameLayout.LayoutParams(dp(280), -1))
         ViewCompat.setOnApplyWindowInsetsListener(drawerScroll) { v, insets ->
@@ -428,12 +446,6 @@ class MainActivity : AppCompatActivity() {
         this.text = text
         textSize = 15f
         setPadding(0, dp(14), 0, dp(6))
-    }
-
-    private fun homeButton(label: String, action: () -> Unit): Button = Button(this).apply {
-        text = label
-        gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        setOnClickListener { action() }
     }
 
     private fun isDarkTheme(): Boolean =
@@ -562,6 +574,12 @@ class MainActivity : AppCompatActivity() {
                         close()
                     }, fill)
                 }
+                "folder" -> {
+                    canvas.drawPath(path {
+                        moveTo(12f * u, 28f * u); lineTo(40f * u, 28f * u); lineTo(50f * u, 40f * u)
+                        lineTo(88f * u, 40f * u); lineTo(88f * u, 78f * u); lineTo(12f * u, 78f * u); close()
+                    }, fill)
+                }
                 "sliders" -> {
                     canvas.drawLine(16f * u, 30f * u, 84f * u, 30f * u, stroke)
                     canvas.drawLine(16f * u, 50f * u, 84f * u, 50f * u, stroke)
@@ -600,12 +618,16 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(2), dp(6), dp(2), dp(6))
+            background = selectableBg()
+            isClickable = true
+            isFocusable = true
             addView(icon)
             addView(TextView(context).apply {
                 text = label
-                textSize = 12f
+                textSize = 11f
                 gravity = Gravity.CENTER
                 maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 setPadding(0, dp(4), 0, 0)
             })
             setOnClickListener { action() }
@@ -712,8 +734,8 @@ class MainActivity : AppCompatActivity() {
         // SDカード等（2つ目以降のストレージ）
         roots.drop(1).forEach { root ->
             val stat = try { StatFs(root.absolutePath) } catch (e: Exception) { null }
-            val info = if (stat != null) "空き ${Util.formatSize(stat.availableBytes)} / ${Util.formatSize(stat.totalBytes)}" else ""
-            homeContent.addView(homeButton("SDカード等\n$info") { openDir(root) })
+            val info = if (stat != null) "空き ${Util.formatSize(stat.availableBytes)} / ${Util.formatSize(stat.totalBytes)}" else root.absolutePath
+            homeContent.addView(folderRow(root, "SDカード等", info) { openDir(root) })
         }
 
         // ツール
@@ -732,7 +754,7 @@ class MainActivity : AppCompatActivity() {
             Triple("clock", "最近のファイル") { showRecents() },
             Triple("search", "検索") { showGlobalSearchDialog() },
             Triple("pie", "領域分析") { showAnalyzer() },
-            Triple("sliders", "すべてのツール") { showMainMenu() }
+            Triple("sliders", "すべてのツール") { showAllTools() }
         )
         val toolColors = listOf(0xFFB08968, 0xFF5B8DEF, 0xFF42A5F5, 0xFF78909C, 0xFF5B8DEF, 0xFFF5A623, 0xFF26A69A, 0xFF3E8FE0, 0xFF66BB6A, 0xFF90A4AE)
         tools.chunked(5).forEachIndexed { rowIdx, rowTools ->
@@ -767,7 +789,7 @@ class MainActivity : AppCompatActivity() {
         if (shortcuts.isNotEmpty()) {
             homeContent.addView(sectionTitle("よく使うフォルダ"))
             shortcuts.forEach { (dir, label) ->
-                homeContent.addView(homeButton(label) { openDir(dir) })
+                homeContent.addView(folderRow(dir, label, dir.absolutePath) { openDir(dir) })
             }
         }
 
@@ -775,16 +797,48 @@ class MainActivity : AppCompatActivity() {
         if (bookmarks.isNotEmpty()) {
             homeContent.addView(sectionTitle("ブックマーク"))
             bookmarks.forEach { dir ->
-                homeContent.addView(homeButton("★ " + dir.name + "  (" + dir.absolutePath + ")") { openDir(dir) })
+                homeContent.addView(folderRow(dir, "★ " + dir.name, dir.absolutePath) { openDir(dir) })
             }
         }
     }
+
+    private fun folderRow(dir: File, label: String, sub: String, action: () -> Unit): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            background = selectableBg()
+            isClickable = true
+            isFocusable = true
+            addView(circleIcon("folder", 0xFF3E8FE0.toInt(), 44))
+            val texts = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), 0, 0, 0)
+            }
+            texts.addView(TextView(context).apply {
+                text = label
+                textSize = 14f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            texts.addView(TextView(context).apply {
+                text = sub
+                textSize = 12f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            })
+            addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+            setOnClickListener { action() }
+        }
 
     private fun recentRow(f: File, action: () -> Unit): LinearLayout =
         LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(6), dp(4), dp(6))
+            background = selectableBg()
+            isClickable = true
+            isFocusable = true
             val icon = ImageView(context).apply {
                 setImageBitmap(IconFactory.icon(context, f))
                 layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
@@ -834,34 +888,44 @@ class MainActivity : AppCompatActivity() {
                 setPadding(dp(16), dp(14), dp(16), dp(4))
             })
         }
-        fun drawerItem(label: String, action: () -> Unit) {
-            drawerPanel.addView(TextView(this).apply {
+        fun drawerItem(label: String, type: String, color: Int, action: () -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+                background = selectableBg()
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { closeDrawer(); action() }
+            }
+            row.addView(circleIcon(type, color, 32))
+            row.addView(TextView(this).apply {
                 text = label
                 textSize = 15f
-                setPadding(dp(20), dp(10), dp(16), dp(10))
-                setOnClickListener { closeDrawer(); action() }
+                setPadding(dp(12), 0, 0, 0)
             })
+            drawerPanel.addView(row)
         }
         drawerSection("ローカル")
         storageRoots().forEach { root ->
             val label = if (root.absolutePath == Environment.getExternalStorageDirectory().absolutePath) "内部ストレージ" else "SDカード等"
-            drawerItem(label) { openDir(root) }
+            drawerItem(label, "folder", 0xFF3E8FE0.toInt()) { openDir(root) }
         }
-        drawerItem("ダウンロード") { openDir(File(Environment.getExternalStorageDirectory(), "Download")) }
+        drawerItem("ダウンロード", "download", 0xFF5B8DEF.toInt()) { openDir(File(Environment.getExternalStorageDirectory(), "Download")) }
         drawerSection("ライブラリ")
-        drawerItem("写真") { openCategory("写真", IMAGE_EXTS) }
-        drawerItem("音楽") { openCategory("音楽", AUDIO_EXTS) }
-        drawerItem("映画") { openCategory("映画", VIDEO_EXTS) }
-        drawerItem("ドキュメント") { openCategory("ドキュメント", DOC_EXTS) }
-        drawerItem("アプリ") { showApps() }
-        drawerItem("圧縮済み") { openCategory("圧縮済み", ARCHIVE_EXTS) }
+        drawerItem("写真", "photo", 0xFFF5A623.toInt()) { openCategory("写真", IMAGE_EXTS) }
+        drawerItem("音楽", "music", 0xFFE0526E.toInt()) { openCategory("音楽", AUDIO_EXTS) }
+        drawerItem("映画", "film", 0xFFB04FD8.toInt()) { openCategory("映画", VIDEO_EXTS) }
+        drawerItem("ドキュメント", "doc", 0xFF3E8FE0.toInt()) { openCategory("ドキュメント", DOC_EXTS) }
+        drawerItem("アプリ", "apps", 0xFF2BB3A3.toInt()) { showApps() }
+        drawerItem("圧縮済み", "zip", 0xFF5B8DEF.toInt()) { openCategory("圧縮済み", ARCHIVE_EXTS) }
         drawerSection("ツール")
-        drawerItem("クリーナー") { showCleaner() }
-        drawerItem("領域分析ツール") { showAnalyzer() }
-        drawerItem("テキストエディタ") { openTextEditorFromMenu() }
-        drawerItem("ゴミ箱") { showTrash() }
+        drawerItem("クリーナー", "sparkle", 0xFFB08968.toInt()) { showCleaner() }
+        drawerItem("領域分析ツール", "pie", 0xFF66BB6A.toInt()) { showAnalyzer() }
+        drawerItem("テキストエディタ", "pencil", 0xFF42A5F5.toInt()) { openTextEditorFromMenu() }
+        drawerItem("ゴミ箱", "trash", 0xFF78909C.toInt()) { showTrash() }
         drawerSection("その他")
-        drawerItem("設定") { showSettings() }
+        drawerItem("設定", "sliders", 0xFF90A4AE.toInt()) { showSettings() }
     }
 
     private fun openDrawer() {
@@ -904,7 +968,9 @@ class MainActivity : AppCompatActivity() {
         panelView.visibility = View.GONE
         recycler.visibility = View.VISIBLE
         pathScroll.visibility = View.GONE
+        categoryCancel?.set(true)
         val cancel = AtomicBoolean(false)
+        categoryCancel = cancel
         val (dialog, update) = showProgress("探しています") { cancel.set(true) }
         workPool.execute {
             val results = mutableListOf<File>()
@@ -969,6 +1035,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPanel(title: String) {
         screen = Screen.PANEL
+        panelGen++
+        panelLoading = false
+        panelDirty = false
         currentDir = null
         clearSelectionInternal()
         titleView.text = title
@@ -984,7 +1053,10 @@ class MainActivity : AppCompatActivity() {
     private fun showApps() {
         panelKind = "apps"
         showPanel("アプリ")
-        val (dialog, update) = showProgress("読み込んでいます")
+        val gen = panelGen
+        panelLoading = true
+        val cancel = AtomicBoolean(false)
+        val (dialog, update) = showProgress("読み込んでいます") { cancel.set(true) }
         workPool.execute {
             val pm = packageManager
             // 名前・アイコン・サイズ・バージョンは裏側で用意して、画面側は並べるだけにする
@@ -1012,7 +1084,20 @@ class MainActivity : AppCompatActivity() {
                 .sortedBy { it.label.lowercase() }
             runOnUiThread {
                 dialog.dismiss()
-                if (screen != Screen.PANEL || panelKind != "apps") return@runOnUiThread
+                if (gen != panelGen || screen != Screen.PANEL || panelKind != "apps") return@runOnUiThread
+                panelLoading = false
+                panelContent.removeAllViews()
+                if (cancel.get()) {
+                    panelContent.addView(TextView(this).apply {
+                        text = "キャンセルしました"
+                        textSize = 13f
+                    })
+                    panelContent.addView(Button(this).apply {
+                        text = "もう一度読み込む"
+                        setOnClickListener { showApps() }
+                    })
+                    return@runOnUiThread
+                }
                 panelContent.addView(TextView(this).apply {
                     text = "${rows.size} 個のアプリ"
                     textSize = 13f
@@ -1053,10 +1138,12 @@ class MainActivity : AppCompatActivity() {
             .setItems(arrayOf("開く", "アプリ情報", "APKをバックアップ", "アンインストール")) { _, which ->
                 when (which) {
                     0 -> {
+                        panelDirty = true
                         val intent = packageManager.getLaunchIntentForPackage(app.packageName)
                         if (intent != null) startActivity(intent) else toast("起動できませんでした")
                     }
                     1 -> {
+                        panelDirty = true
                         val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                             data = Uri.parse("package:${app.packageName}")
                         }
@@ -1064,6 +1151,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     2 -> backupApk(app, label, version)
                     3 -> {
+                        panelDirty = true
                         val intent = Intent(Intent.ACTION_DELETE).apply {
                             data = Uri.parse("package:${app.packageName}")
                         }
@@ -1118,6 +1206,8 @@ class MainActivity : AppCompatActivity() {
         }
         panelKind = "analyzer"
         showPanel("領域分析ツール")
+        val gen = panelGen
+        panelLoading = true
         val cancel = AtomicBoolean(false)
         val (dialog, update) = showProgress("計算しています") { cancel.set(true) }
         workPool.execute {
@@ -1133,6 +1223,9 @@ class MainActivity : AppCompatActivity() {
             rows.sortByDescending { it.second }
             runOnUiThread {
                 dialog.dismiss()
+                if (gen != panelGen || screen != Screen.PANEL || panelKind != "analyzer") return@runOnUiThread
+                panelLoading = false
+                panelContent.removeAllViews()
                 if (cancel.get()) {
                     panelContent.addView(TextView(this).apply {
                         text = "キャンセルしました"
@@ -1165,6 +1258,8 @@ class MainActivity : AppCompatActivity() {
         }
         panelKind = "cleaner"
         showPanel("クリーナー")
+        val gen = panelGen
+        panelLoading = true
         val cancel = AtomicBoolean(false)
         val (dialog, update) = showProgress("調べています") { cancel.set(true) }
         workPool.execute {
@@ -1173,6 +1268,9 @@ class MainActivity : AppCompatActivity() {
             val totalSize = junk.sumOf { FileOps.sizeOf(it) }
             runOnUiThread {
                 dialog.dismiss()
+                if (gen != panelGen || screen != Screen.PANEL || panelKind != "cleaner") return@runOnUiThread
+                panelLoading = false
+                panelContent.removeAllViews()
                 if (cancel.get()) {
                     panelContent.addView(TextView(this).apply {
                         text = "キャンセルしました"
@@ -1393,6 +1491,8 @@ class MainActivity : AppCompatActivity() {
         FileProvider.getUriForFile(this, "com.narra.files.provider", file)
 
     private fun openFile(file: File) {
+        // パネルから開いたら、戻ったときに一覧を読み直す（最近のファイルやゴミ箱の変化を反映）
+        if (screen == Screen.PANEL) panelDirty = true
         prefs.pushRecentFile(file.absolutePath)
         // カテゴリ・検索から開いたら、ビューアーの前後移動もその一覧の順序にする
         ViewerUtil.overrideSiblings =
@@ -1782,6 +1882,10 @@ class MainActivity : AppCompatActivity() {
             }
             runOnUiThread {
                 dialog.dismiss()
+                if (cancel.get()) {
+                    toast("キャンセルしました")
+                    return@runOnUiThread
+                }
                 screen = Screen.SEARCH
                 panelView.visibility = View.GONE
                 clearSelectionInternal()
@@ -1801,6 +1905,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showBookmarks() {
+        panelKind = "bookmarks"
         showPanel("ブックマーク")
         val bookmarks = prefs.bookmarks().map { File(it) }.filter { it.exists() }
         if (bookmarks.isEmpty()) {
@@ -1814,6 +1919,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showRecents() {
+        panelKind = "recents"
         showPanel("最近のファイル")
         val files = prefs.recentFiles().map { File(it) }.filter { it.exists() }
         val dirs = prefs.recentFolders().map { File(it) }.filter { it.exists() }
@@ -1854,6 +1960,10 @@ class MainActivity : AppCompatActivity() {
             }
             runOnUiThread {
                 dialog.dismiss()
+                if (cancel.get()) {
+                    toast("キャンセルしました")
+                    return@runOnUiThread
+                }
                 screen = Screen.SEARCH
                 panelView.visibility = View.GONE
                 clearSelectionInternal()
@@ -1964,6 +2074,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---------- メニュー・設定 ----------
+
+    private fun showAllTools() {
+        val tools = listOf(
+            "クリーナー" to { showCleaner() },
+            "領域分析ツール" to { showAnalyzer() },
+            "アプリ（APKバックアップ）" to { showApps() },
+            "圧縮済み" to { openCategory("圧縮済み", ARCHIVE_EXTS) },
+            "テキストエディタ" to { openTextEditorFromMenu() },
+            "検索" to { showGlobalSearchDialog() },
+            "ブックマーク" to { showBookmarks() },
+            "最近のファイル" to { showRecents() },
+            "ダウンロード" to { openDir(File(Environment.getExternalStorageDirectory(), "Download")) },
+            "ゴミ箱" to { showTrash() },
+            "設定" to { showSettings() }
+        )
+        AlertDialog.Builder(this)
+            .setTitle("すべてのツール")
+            .setItems(tools.map { it.first }.toTypedArray()) { _, which -> tools[which].second() }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
 
     private fun showMainMenu() {
         val items = mutableListOf<String>()
@@ -2110,7 +2241,9 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("設定")
             .setView(layout)
-            .setPositiveButton("閉じる") { _, _ ->
+            .setPositiveButton("閉じる", null)
+            .setOnDismissListener {
+                // 「閉じる」以外（戻る等）で閉じても変更を保存する
                 prefs.showHidden = hiddenCb.isChecked
                 prefs.dirsFirst = dirsFirstCb.isChecked
                 prefs.confirmDelete = confirmCb.isChecked
