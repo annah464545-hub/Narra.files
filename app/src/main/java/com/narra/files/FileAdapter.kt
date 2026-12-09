@@ -62,7 +62,7 @@ class FileAdapter(
 
         val tile = FrameLayout(ctx)
         val thumb = ImageView(ctx).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
+            scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE
         }
         val tileText = TextView(ctx).apply {
@@ -212,17 +212,27 @@ class FileAdapter(
             } catch (e: Exception) {
                 null
             }
-            if (bmp != null) {
-                thumbCache.put(key, bmp)
+            val squared = bmp?.let { centerCropSquare(it) }
+            if (squared != null) {
+                thumbCache.put(key, squared)
                 mainHandler.post {
                     if (holder.thumb.tag == file.absolutePath) {
-                        holder.thumb.setImageBitmap(bmp)
+                        holder.thumb.setImageBitmap(squared)
                         holder.thumb.visibility = View.VISIBLE
                         holder.icon.visibility = View.GONE
                     }
                 }
             }
         }
+    }
+
+    // 形式（png/gif等）によらず、独自アイコンと同じ正方形の幅で表示するため中央を正方形に切り取る
+    private fun centerCropSquare(src: Bitmap): Bitmap {
+        val side = minOf(src.width, src.height)
+        if (side <= 0) return src
+        val x = (src.width - side) / 2
+        val y = (src.height - side) / 2
+        return Bitmap.createBitmap(src, x, y, side, side)
     }
 
     private fun apkIcon(ctx: android.content.Context, file: File): Bitmap? {
