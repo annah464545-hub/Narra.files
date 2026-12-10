@@ -3953,6 +3953,18 @@ class MainActivity : AppCompatActivity() {
             .setView(layout)
             .setNegativeButton("キャンセル", null)
             .create()
+        // 自分自身の端末は送信先に出さない（自分のIPで見つかったサービスを除外する）
+        val ownIps = mutableSetOf<String>()
+        try {
+            val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val ni = interfaces.nextElement()
+                val addrs = ni.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    addrs.nextElement().hostAddress?.let { ownIps.add(it) }
+                }
+            }
+        } catch (e: Exception) { }
         val discoveryListener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(type: String) { }
             override fun onDiscoveryStopped(type: String) { }
@@ -3960,6 +3972,8 @@ class MainActivity : AppCompatActivity() {
                 nsd.resolveService(service, object : NsdManager.ResolveListener {
                     override fun onResolveFailed(si: NsdServiceInfo, code: Int) { }
                     override fun onServiceResolved(si: NsdServiceInfo) {
+                        val addr = si.host?.hostAddress
+                        if (addr != null && ownIps.contains(addr)) return // 自機は除外
                         runOnUiThread {
                             if (found.none { it.serviceName == si.serviceName }) {
                                 found.add(si)
