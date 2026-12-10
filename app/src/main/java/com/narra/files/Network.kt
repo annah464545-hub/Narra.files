@@ -504,8 +504,17 @@ object LanDiscovery {
             val scheme = if (tls) "https" else "http"
             val req = Request.Builder().url("$scheme://$ip:$port/")
                 .method("OPTIONS", ByteArray(0).toRequestBody(null)).build()
-            client.newCall(req).execute().use { res ->
-                res.header("DAV") != null || (res.header("Allow")?.contains("PROPFIND") == true)
+            val optionsHit = client.newCall(req).execute().use { res ->
+                res.header("DAV") != null || (res.header("Allow")?.contains("PROPFIND") == true) ||
+                    (res.code == 401 && res.header("WWW-Authenticate") != null)
+            }
+            if (optionsHit) return true
+            // 認証必須サーバーはOPTIONSにDAVヘッダーを付けないことがあるため、PROPFINDでも確認する
+            val pf = Request.Builder().url("$scheme://$ip:$port/")
+                .method("PROPFIND", ByteArray(0).toRequestBody(null)).header("Depth", "0").build()
+            client.newCall(pf).execute().use { res ->
+                res.code == 207 || res.header("DAV") != null ||
+                    (res.code == 401 && res.header("WWW-Authenticate") != null)
             }
         } catch (e: Exception) { false }
     }

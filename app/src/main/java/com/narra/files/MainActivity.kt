@@ -3287,11 +3287,15 @@ class MainActivity : AppCompatActivity() {
                     .build()
                 val builder = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
                 builder.addFormDataPart("pin", pin)
-                files.forEach { file ->
+                files.forEachIndexed { index, file ->
                     update("送信中： ${file.name}")
                     builder.addFormDataPart(
-                        "files", file.name,
+                        "files$index", file.name,
                         file.asRequestBody("application/octet-stream".toMediaType())
+                    )
+                    builder.addFormDataPart(
+                        "name$index",
+                        java.net.URLEncoder.encode(file.name, "UTF-8")
                     )
                 }
                 val request = okhttp3.Request.Builder()

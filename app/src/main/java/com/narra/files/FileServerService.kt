@@ -145,6 +145,10 @@ class FileServerService : Service() {
 class NarraHttpServer(port: Int, private val shareDir: File, private val pin: String) : NanoHTTPD(port) {
 
     override fun serve(session: IHTTPSession): Response {
+        // アップロードは本文を読み取ってからPINを判定する（PINはmultipart本文内にあるため）
+        if (session.method == Method.POST && session.uri == "/upload") {
+            return handleUpload(session)
+        }
         val params = session.parameters
         val givenPin = params["pin"]?.firstOrNull() ?: ""
         if (givenPin != pin) {
@@ -153,7 +157,6 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
             )
         }
         return when {
-            session.method == Method.POST && session.uri == "/upload" -> handleUpload(session)
             session.uri == "/download" -> handleDownload(params["name"]?.firstOrNull() ?: "")
             else -> newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", mainPage())
         }
@@ -184,11 +187,29 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
         <h2>Narra Files ファイル送信・受信</h2>
         ${if (message.isNotEmpty()) "<p style=\"background:#e3f2fd;padding:10px;border-radius:8px\">${escapeHtml(message)}</p>" else ""}
         <h3>この端末へファイルを送る</h3>
-        <form method="post" action="/upload" enctype="multipart/form-data">
-        <input type="hidden" name="pin" value="$pin">
-        <input type="file" name="files" multiple style="font-size:16px">
+        <form id="uploadForm">
+        <input type="file" id="fileInput" multiple style="font-size:16px">
         <button type="submit" style="font-size:16px;padding:8px 16px;margin-top:8px">送信</button>
         </form>
+        <p id="uploadStatus"></p>
+        <script>
+        document.getElementById('uploadForm').addEventListener('submit', function(e) {
+          e.preventDefault();
+          var input = document.getElementById('fileInput');
+          var status = document.getElementById('uploadStatus');
+          if (!input.files.length) { status.textContent = 'ファイルを選んでください'; return; }
+          var fd = new FormData();
+          fd.append('pin', '$pin');
+          for (var i = 0; i < input.files.length; i++) {
+            fd.append('files' + i, input.files[i]);
+            fd.append('name' + i, encodeURIComponent(input.files[i].name));
+          }
+          status.textContent = '送信中…';
+          fetch('/upload', { method: 'POST', body: fd }).then(function(r) { return r.text(); }).then(function(html) {
+            document.open(); document.write(html); document.close();
+          }).catch(function(err) { status.textContent = '送信に失敗しました'; });
+        });
+        </script>
         <h3>この端末から受け取る（Download/NarraShare）</h3>
         <ul style="list-style:none;padding:0">$rows</ul>
         ${if (files.isEmpty()) "<p>共有フォルダにファイルがありません。Download/NarraShare に入れたファイルがここに出ます。</p>" else ""}
@@ -200,17 +221,31 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
         val tempFiles = HashMap<String, String>()
         return try {
             session.parseBody(tempFiles)
+            val givenPin = session.parameters["pin"]?.firstOrNull() ?: ""
+            if (givenPin != pin) {
+                return newFixedLengthResponse(
+                    Response.Status.OK, "text/html; charset=utf-8", pinPage()
+                )
+            }
             var saved = 0
-            val names = session.parameters["files"] ?: emptyList()
-            names.forEachIndexed { index, name ->
-                val tempPath = tempFiles["files"] ?: tempFiles.values.elementAtOrNull(index)
-                if (tempPath != null && name.isNotEmpty()) {
-                    val dest = uniqueFile(shareDir, File(name).name)
-                    File(tempPath).inputStream().use { input ->
-                        dest.outputStream().use { out -> input.copyTo(out) }
-                    }
-                    saved++
+            // ファイルごとに一意なフィールド名（files0, files1…）で受け取る。
+            // 日本語ファイル名は文字化け回避のため name0, name1… のエンコード済み名前を優先する。
+            val fileKeys = tempFiles.keys.filter { it.startsWith("files") }
+                .sortedBy { it.removePrefix("files").toIntOrNull() ?: 0 }
+            fileKeys.forEach { key ->
+                val tempPath = tempFiles[key] ?: return@forEach
+                val index = key.removePrefix("files")
+                val encodedName = session.parameters["name$index"]?.firstOrNull()
+                val rawName = encodedName?.let {
+                    try { java.net.URLDecoder.decode(it, "UTF-8") } catch (e: Exception) { it }
+                } ?: session.parameters[key]?.firstOrNull() ?: ""
+                val name = File(rawName).name
+                if (name.isEmpty()) return@forEach
+                val dest = uniqueFile(shareDir, name)
+                File(tempPath).inputStream().use { input ->
+                    dest.outputStream().use { out -> input.copyTo(out) }
                 }
+                saved++
             }
             newFixedLengthResponse(
                 Response.Status.OK, "text/html; charset=utf-8",
