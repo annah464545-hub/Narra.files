@@ -72,12 +72,26 @@ object OriginBadge {
 
     fun isSns(pkg: String): Boolean = SNS.containsKey(pkg)
 
+    // 同じSNSの別パッケージ（WhatsApp Business、Telegram Web、TikTokの地域版など）を
+    // 一覧で二重に出さないよう、代表パッケージに寄せる
+    private val CANONICAL: Map<String, String> = mapOf(
+        "com.whatsapp.w4b" to "com.whatsapp",
+        "org.telegram.messenger.web" to "org.telegram.messenger",
+        "com.ss.android.ugc.trill" to "com.zhiliaoapp.musically",
+        "com.ss.android.ugc.aweme" to "com.zhiliaoapp.musically"
+    )
+
+    private fun canonical(pkg: String): String = CANONICAL[pkg] ?: pkg
+
+    // 旧版で保存されたタブ（@sns:com.whatsapp.w4b等）も代表に寄せて開けるようにする
+    fun canonicalSns(pkg: String): String = canonical(pkg)
+
     // SNSごとのファイルを集める（MediaStoreの所有者情報＋SNSフォルダの走査）
     fun collectSnsFiles(context: Context): Map<String, List<File>> {
         val byPkg = mutableMapOf<String, MutableMap<String, File>>()
         fun add(pkg: String, file: File) {
             if (!file.isFile) return
-            byPkg.getOrPut(pkg) { mutableMapOf() }[file.absolutePath] = file
+            byPkg.getOrPut(canonical(pkg)) { mutableMapOf() }[file.absolutePath] = file
         }
         // 1) MediaStoreの所有者情報（Download等に保存されたメディアも拾える）
         if (Build.VERSION.SDK_INT >= 30) {
@@ -90,6 +104,7 @@ object OriginBadge {
                 context.contentResolver.query(uri, projection, null, null, null)?.use { c ->
                     val dataIdx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
                     val ownerIdx = c.getColumnIndex(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
+                    if (dataIdx < 0 || ownerIdx < 0) return@use
                     while (c.moveToNext()) {
                         val owner = c.getString(ownerIdx) ?: continue
                         if (!SNS.containsKey(owner)) continue
@@ -104,8 +119,9 @@ object OriginBadge {
         File("/storage").listFiles()?.forEach { v ->
             if (v.isDirectory && v.name != "emulated" && v.name != "self") roots.add(v)
         }
-        fun walk(dir: File, pkg: String, depth: Int) {
+        fun walk(dir: File, pkgIn: String, depth: Int) {
             if (depth > 5) return
+            val pkg = canonical(pkgIn)
             val list = byPkg.getOrPut(pkg) { mutableMapOf() }
             if (list.size >= 1000) return
             dir.listFiles()?.forEach { f ->
@@ -121,13 +137,18 @@ object OriginBadge {
                 val mediaDir = File(root, "Android/media/$pkg")
                 if (mediaDir.isDirectory) walk(mediaDir, pkg, 0)
             }
-            FOLDER_HINTS.forEach { (folder, pkg) ->
-                listOf("Pictures", "Movies", "DCIM", "Download").forEach { base ->
-                    val dir = File(root, "$base/${folder.replaceFirstChar { it.uppercase() }}")
-                    if (dir.isDirectory) walk(dir, pkg, 0)
+            // フォルダ名の大文字小文字はSNSごとに違う（WhatsApp / TikTok / WeChat 等）ため、
+            // 名前を組み立てず、実際の子フォルダ名を小文字化して照合する
+            val hintBases = listOf(root) + listOf("Pictures", "Movies", "DCIM", "Download").map { File(root, it) }
+            hintBases.forEach { base ->
+                base.listFiles()?.forEach { child ->
+                    if (!child.isDirectory) return@forEach
+                    val lower = child.name.lowercase()
+                    val pkg = FOLDER_HINTS[lower] ?: FOLDER_HINTS.entries.firstOrNull { (hint, _) ->
+                        lower.startsWith(hint + " ") || lower.startsWith(hint + "_") || lower.startsWith(hint + "-")
+                    }?.value
+                    if (pkg != null) walk(child, pkg, 0)
                 }
-                val legacy = File(root, folder.replaceFirstChar { it.uppercase() })
-                if (legacy.isDirectory) walk(legacy, pkg, 0)
             }
         }
         return byPkg.mapValues { (_, files) ->
@@ -139,21 +160,24 @@ object OriginBadge {
     private val badgeCache = ConcurrentHashMap<String, Bitmap>()
 
     // パスの形から由来パッケージを推定する（速い判定。MediaStoreは使わない）
-    fun packageForPath(path: String): String? {
-        val segments = path.split("/")
+    // ファイルの場合は末尾（ファイル名自体）を判定に使わない。
+    // 「line_xxx.jpg」のような名前だけでLINE由来と誤判定しないため。
+    fun packageForPath(path: String, isDirectory: Boolean = true): String? {
+        val all = path.split("/")
+        val segments = if (isDirectory) all else all.dropLast(1)
         // Android/media/<パッケージ名>/… の形
         val mediaIdx = segments.indexOf("media")
         if (mediaIdx >= 0 && mediaIdx + 1 < segments.size) {
             val pkg = segments[mediaIdx + 1]
-            if (SNS.containsKey(pkg)) return pkg
+            if (SNS.containsKey(pkg)) return canonical(pkg)
         }
         for (seg in segments) {
-            if (SNS.containsKey(seg)) return seg
+            if (SNS.containsKey(seg)) return canonical(seg)
             val lower = seg.lowercase()
-            FOLDER_HINTS[lower]?.let { return it }
+            FOLDER_HINTS[lower]?.let { return canonical(it) }
             // 「WhatsApp Images」のようにSNS名で始まるフォルダ名も拾う
             for ((hint, pkg) in FOLDER_HINTS) {
-                if (lower.startsWith(hint + " ") || lower.startsWith(hint + "_") || lower.startsWith(hint + "-")) return pkg
+                if (lower.startsWith(hint + " ") || lower.startsWith(hint + "_") || lower.startsWith(hint + "-")) return canonical(pkg)
             }
         }
         return null
@@ -180,10 +204,10 @@ object OriginBadge {
     // 由来パッケージを解決する（パス推定 → MediaStoreの順）。SNSでなければ null。
     fun resolve(context: Context, file: File): String? {
         pathCache[file.absolutePath]?.let { return it.ifEmpty { null } }
-        var pkg = packageForPath(file.absolutePath)
+        var pkg = packageForPath(file.absolutePath, isDirectory = false)
         if (pkg == null) {
             val owner = ownerPackage(context, file)
-            if (owner != null && SNS.containsKey(owner)) pkg = owner
+            if (owner != null && SNS.containsKey(owner)) pkg = canonical(owner)
         }
         pathCache[file.absolutePath] = pkg ?: ""
         return pkg
@@ -205,10 +229,15 @@ object OriginBadge {
         canvas.drawCircle(size / 2f, size / 2f, size / 2f - 2f, paint)
         paint.style = Paint.Style.FILL
 
-        val icon = try {
-            context.packageManager.getApplicationIcon(pkg)
-        } catch (e: Exception) {
-            null
+        // 代表パッケージが入っていない端末（地域版TikTok等）でも実アイコンが出るよう、
+        // 同じSNSの別パッケージも順に試す
+        val iconCandidates = listOf(pkg) + SNS.keys.filter { it != pkg && canonical(it) == pkg }
+        val icon = iconCandidates.firstNotNullOfOrNull { candidate ->
+            try {
+                context.packageManager.getApplicationIcon(candidate)
+            } catch (e: Exception) {
+                null
+            }
         }
         if (icon != null) {
             val inset = (size * 0.14f).toInt()
