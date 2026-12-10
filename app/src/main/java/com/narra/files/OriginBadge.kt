@@ -86,11 +86,26 @@ object OriginBadge {
     // 旧版で保存されたタブ（@sns:com.whatsapp.w4b等）も代表に寄せて開けるようにする
     fun canonicalSns(pkg: String): String = canonical(pkg)
 
+    // SNSアプリ内部のデータ（暗号化バックアップやデータベース等）は一覧に出さない
+    private fun isInternalSnsFile(file: File): Boolean {
+        val name = file.name
+        val lower = name.lowercase()
+        if (name.startsWith(".")) return true
+        val ext = lower.substringAfterLast('.', "")
+        if (ext.startsWith("crypt")) return true
+        if (ext == "db" || ext == "bak" || ext == "db-journal" || ext == "wal" || ext == "shm") return true
+        if (lower.contains(".db.") || lower.endsWith(".db")) return true
+        if (lower.startsWith("msgstore") || lower.startsWith("chatsettings") ||
+            lower.startsWith("stickers_db") || lower.startsWith("offloaded-") ||
+            lower.startsWith("axolotl") || lower.startsWith("wa.db")) return true
+        return false
+    }
+
     // SNSごとのファイルを集める（MediaStoreの所有者情報＋SNSフォルダの走査）
     fun collectSnsFiles(context: Context): Map<String, List<File>> {
         val byPkg = mutableMapOf<String, MutableMap<String, File>>()
         fun add(pkg: String, file: File) {
-            if (!file.isFile) return
+            if (!file.isFile || isInternalSnsFile(file)) return
             byPkg.getOrPut(canonical(pkg)) { mutableMapOf() }[file.absolutePath] = file
         }
         // 1) MediaStoreの所有者情報（Download等に保存されたメディアも拾える）
@@ -126,7 +141,8 @@ object OriginBadge {
             if (list.size >= 1000) return
             dir.listFiles()?.forEach { f ->
                 if (f.isDirectory) {
-                    if (!f.name.startsWith(".")) walk(f, pkg, depth + 1)
+                    val dn = f.name.lowercase()
+                    if (!f.name.startsWith(".") && dn != "databases" && dn != "backups") walk(f, pkg, depth + 1)
                 } else {
                     add(pkg, f)
                 }
