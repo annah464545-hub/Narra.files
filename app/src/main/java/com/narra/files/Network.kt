@@ -208,6 +208,95 @@ class SmbRemoteClient(private val conn: Conn) : RemoteClient {
     }
 }
 
+
+// SMB1のみの古いNAS（LinkStation等）向け。SMBJはSMB2以降専用のため、接続できない場合の代替に使う。
+class JcifsRemoteClient(private val conn: Conn) : RemoteClient {
+    private val ctx: jcifs.CIFSContext
+    private val basePath: String = conn.path.trim('/')
+
+    init {
+        val props = java.util.Properties().apply {
+            setProperty("jcifs.smb.client.minVersion", "SMB1")
+            setProperty("jcifs.smb.client.maxVersion", "SMB311")
+            setProperty("jcifs.smb.client.responseTimeout", "15000")
+            setProperty("jcifs.smb.client.connTimeout", "10000")
+            setProperty("jcifs.smb.client.soTimeout", "30000")
+            setProperty("jcifs.smb.client.dfs.disabled", "true")
+            setProperty("jcifs.smb.client.ipcSigningEnforced", "false")
+        }
+        val base = jcifs.context.BaseContext(jcifs.config.PropertyConfiguration(props))
+        ctx = if (conn.user.isEmpty()) {
+            base.withAnonymousCredentials()
+        } else {
+            base.withCredentials(jcifs.smb.NtlmPasswordAuthenticator("", conn.user, conn.pass))
+        }
+    }
+
+    private fun encodeSeg(seg: String): String =
+        java.net.URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
+
+    private fun url(path: String): String {
+        val joined = joinRemote(basePath, path)
+        val portPart = if (conn.port > 0 && conn.port != 445) ":${conn.port}" else ""
+        if (joined.isEmpty()) return "smb://${conn.host}$portPart/"
+        val encoded = joined.split('/').joinToString("/") { encodeSeg(it) }
+        return "smb://${conn.host}$portPart/$encoded"
+    }
+
+    private fun smbFile(path: String): jcifs.smb.SmbFile = jcifs.smb.SmbFile(url(path), ctx)
+
+    override fun list(path: String): List<RemoteEntry> {
+        val files = smbFile(path).listFiles() ?: return emptyList()
+        val atRoot = joinRemote(basePath, path).isEmpty()
+        return files.mapNotNull { f ->
+            val name = f.name.trimEnd('/')
+            if (name.isEmpty() || name == "." || name == "..") return@mapNotNull null
+            if (atRoot && name.endsWith("$")) return@mapNotNull null
+            val isDir = try { f.isDirectory } catch (e: Exception) { atRoot }
+            val size = try { f.length() } catch (e: Exception) { 0L }
+            RemoteEntry(name, isDir, size, joinRemote(path, name))
+        }.sortedWith(compareBy({ !it.isDir }, { it.name.lowercase() }))
+    }
+
+    override fun download(path: String, dest: File, total: Long, progress: (Long, Long) -> Unit): Boolean {
+        smbFile(path).inputStream.use { input ->
+            FileOutputStream(dest).use { out -> copyStream(input, out, total, progress) }
+        }
+        return true
+    }
+
+    override fun upload(local: File, remotePath: String, progress: (Long, Long) -> Unit): Boolean {
+        smbFile(remotePath).outputStream.use { out ->
+            FileInputStream(local).use { input -> copyStream(input, out, local.length(), progress) }
+        }
+        return true
+    }
+
+    override fun mkdir(path: String): Boolean {
+        smbFile(path).mkdirs()
+        return true
+    }
+
+    override fun delete(path: String, isDir: Boolean): Boolean {
+        deleteRecursive(smbFile(path))
+        return true
+    }
+
+    private fun deleteRecursive(f: jcifs.smb.SmbFile) {
+        if (f.isDirectory) {
+            f.listFiles()?.forEach { deleteRecursive(it) }
+        }
+        f.delete()
+    }
+
+    override fun rename(from: String, to: String): Boolean {
+        smbFile(from).renameTo(smbFile(to))
+        return true
+    }
+
+    override fun close() { }
+}
+
 // ---------------- FTP ----------------
 
 class FtpRemoteClient(private val conn: Conn) : RemoteClient {
@@ -422,7 +511,16 @@ class DavRemoteClient(private val conn: Conn) : RemoteClient {
 }
 
 fun createRemoteClient(conn: Conn): RemoteClient = when (conn.type) {
-    "smb" -> SmbRemoteClient(conn)
+    "smb" -> try {
+        val client = SmbRemoteClient(conn)
+        client.list("")
+        client
+    } catch (e: Throwable) {
+        // SMB1のみのNASや匿名セッション必須のサーバー向けにjcifs-ngで再試行する
+        val fallback = JcifsRemoteClient(conn)
+        fallback.list("")
+        fallback
+    }
     "ftp" -> FtpRemoteClient(conn)
     else -> DavRemoteClient(conn)
 }
@@ -631,6 +729,8 @@ object LanDiscovery {
         }
         futures.forEach { try { it.get() } catch (e: Exception) { } }
         pool.shutdown()
-        return results.distinctBy { it.ip }.sortedBy { it.ip }
+        return results.distinctBy { it.ip }.sortedWith(
+            compareBy({ it.ip.substringBeforeLast('.') }, { it.ip.substringAfterLast('.').toIntOrNull() ?: 0 })
+        )
     }
 }
