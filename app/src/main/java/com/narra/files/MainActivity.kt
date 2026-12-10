@@ -69,6 +69,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabScroll: HorizontalScrollView
     private val tabs = mutableListOf<String?>()
     private var activeTab: Int = 0
+
+    companion object {
+        private const val NETWORK_TAB = "@network"
+    }
     private var appsFilterRender: ((String) -> Unit)? = null
     private var remoteClient: RemoteClient? = null
     private var remoteConn: Conn? = null
@@ -161,7 +165,7 @@ class MainActivity : AppCompatActivity() {
                 "cleaner" -> showCleaner()
                 "bookmarks" -> showBookmarks()
                 "recents" -> showRecents()
-                "network", "remote", "lan" -> showNetwork()
+                "network", "remote", "lan" -> openNetworkTab()
                 else -> showHome()
             }
             "TRASH" -> showTrash()
@@ -472,10 +476,42 @@ class MainActivity : AppCompatActivity() {
         renderTabs()
     }
 
-    private fun restoreActiveTab() {
-        val path = tabs.getOrNull(activeTab)
+    private fun showTabContent(path: String?) {
+        if (path == NETWORK_TAB) {
+            showNetwork()
+            return
+        }
         val dir = path?.let { File(it) }
         if (dir != null && dir.isDirectory && hasStorageAccess()) openDir(dir) else showHome()
+    }
+
+    private fun restoreActiveTab(forBack: Boolean = false) {
+        val path = tabs.getOrNull(activeTab)
+        if (path == NETWORK_TAB && forBack) {
+            // ネットワークタブで戻るときは、別のタブへ移る（ネットワーク表示に戻り続けないため）
+            val idx = tabs.indexOfFirst { it != NETWORK_TAB }
+            if (idx >= 0) {
+                switchTab(idx)
+                return
+            }
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+            return
+        }
+        showTabContent(path)
+    }
+
+    private fun openNetworkTab() {
+        val idx = tabs.indexOf(NETWORK_TAB)
+        if (idx >= 0) {
+            switchTab(idx)
+            return
+        }
+        tabs.add(NETWORK_TAB)
+        activeTab = tabs.size - 1
+        persistTabs()
+        renderTabs()
+        showNetwork()
     }
 
     private fun persistTabs() {
@@ -484,6 +520,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun setActiveTabPath(path: String?) {
         if (tabs.isEmpty()) return
+        if (tabs[activeTab] == NETWORK_TAB && path != NETWORK_TAB) {
+            val idx = tabs.indexOfFirst { it != NETWORK_TAB }
+            if (idx >= 0) {
+                activeTab = idx
+                persistTabs()
+                renderTabs()
+            }
+        }
         if (tabs[activeTab] != path) {
             tabs[activeTab] = path
             persistTabs()
@@ -506,7 +550,11 @@ class MainActivity : AppCompatActivity() {
                 setPadding(dp(12), dp(5), dp(6), dp(5))
             }
             chip.addView(TextView(this).apply {
-                text = if (path == null) "ホーム" else File(path).name.ifEmpty { path }
+                text = when {
+                    path == null -> "ホーム"
+                    path == NETWORK_TAB -> "ネットワーク"
+                    else -> File(path).name.ifEmpty { path }
+                }
                 textSize = 13f
                 maxLines = 1
                 maxWidth = dp(140)
@@ -546,14 +594,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchTab(index: Int) {
         if (index !in tabs.indices) return
-        // すでにそのタブのフォルダ／ホームを表示しているなら読み直さない
+        // すでにそのタブのフォルダ／ホーム／ネットワークを表示しているなら読み直さない
         if (index == activeTab && (screen == Screen.BROWSE || screen == Screen.HOME)) return
+        if (index == activeTab && tabs[index] == NETWORK_TAB && screen == Screen.PANEL &&
+            (panelKind == "network" || panelKind == "remote" || panelKind == "lan")
+        ) return
         activeTab = index
         persistTabs()
         renderTabs()
-        val path = tabs[index]
-        val dir = path?.let { File(it) }
-        if (dir != null && dir.isDirectory) openDir(dir) else showHome()
+        showTabContent(tabs[index])
     }
 
     private fun newTab(path: String?) {
@@ -561,8 +610,7 @@ class MainActivity : AppCompatActivity() {
         activeTab = tabs.size - 1
         persistTabs()
         renderTabs()
-        val dir = path?.let { File(it) }
-        if (dir != null && dir.isDirectory) openDir(dir) else showHome()
+        showTabContent(path)
     }
 
     private fun closeTab(index: Int) {
@@ -576,9 +624,7 @@ class MainActivity : AppCompatActivity() {
         renderTabs()
         // アクティブなタブを閉じたときだけ、残ったアクティブタブの表示に切り替える
         if (wasActive) {
-            val path = tabs[activeTab]
-            val dir = path?.let { File(it) }
-            if (dir != null && dir.isDirectory) openDir(dir) else showHome()
+            showTabContent(tabs[activeTab])
         }
     }
 
@@ -939,7 +985,7 @@ class MainActivity : AppCompatActivity() {
             Triple("clock", "最近のファイル") { showRecents() },
             Triple("search", "検索") { showGlobalSearchDialog() },
             Triple("pie", "領域分析") { showAnalyzer() },
-            Triple("network", "ネットワーク") { showNetwork() },
+            Triple("network", "ネットワーク") { openNetworkTab() },
             Triple("sliders", "すべてのツール") { showAllTools() }
         )
         val toolColors = listOf(0xFFB08968, 0xFF5B8DEF, 0xFF42A5F5, 0xFF78909C, 0xFF5B8DEF, 0xFFF5A623, 0xFF26A69A, 0xFF3E8FE0, 0xFF66BB6A, 0xFF42A5F5, 0xFF90A4AE)
@@ -1110,7 +1156,7 @@ class MainActivity : AppCompatActivity() {
         drawerItem("領域分析ツール", "pie", 0xFF66BB6A.toInt()) { showAnalyzer() }
         drawerItem("テキストエディタ", "pencil", 0xFF42A5F5.toInt()) { openTextEditorFromMenu() }
         drawerItem("ゴミ箱", "trash", 0xFF78909C.toInt()) { showTrash() }
-        drawerItem("ネットワーク", "network", 0xFF42A5F5.toInt()) { showNetwork() }
+        drawerItem("ネットワーク", "network", 0xFF42A5F5.toInt()) { openNetworkTab() }
         drawerSection("その他")
         drawerItem("設定", "sliders", 0xFF90A4AE.toInt()) { showSettings() }
     }
@@ -2307,7 +2353,7 @@ class MainActivity : AppCompatActivity() {
             "最近のファイル" to { showRecents() },
             "ダウンロード" to { openDir(File(Environment.getExternalStorageDirectory(), "Download")) },
             "ゴミ箱" to { showTrash() },
-            "ネットワーク" to { showNetwork() },
+            "ネットワーク" to { openNetworkTab() },
             "設定" to { showSettings() }
         )
         AlertDialog.Builder(this)
@@ -3495,7 +3541,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             // 一覧系の画面から戻るときは、ホームで上書きせずアクティブなタブの場所に戻る
-            screen == Screen.TRASH || screen == Screen.SEARCH || screen == Screen.CATEGORY || screen == Screen.PANEL -> restoreActiveTab()
+            screen == Screen.TRASH || screen == Screen.SEARCH || screen == Screen.CATEGORY || screen == Screen.PANEL -> restoreActiveTab(forBack = true)
             else -> {
                 @Suppress("DEPRECATION")
                 super.onBackPressed()
