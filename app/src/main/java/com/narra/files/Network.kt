@@ -438,8 +438,12 @@ data class FoundService(
     val ftp: Boolean,
     val webdav: Boolean,
     val webdavTls: Boolean,
-    val webdavPort: Int
-)
+    val webdavPort: Int,
+    val httpOpen: Boolean = false,
+    val httpsOpen: Boolean = false
+) {
+    fun hasFileService(): Boolean = smbFound || ftp || webdav
+}
 
 object LanDiscovery {
 
@@ -553,7 +557,8 @@ object LanDiscovery {
                         FoundService(
                             ip = ip, hostname = hostname,
                             smbShares = shares, smbFound = smb, smbNeedsAuth = needsAuth,
-                            ftp = ftp, webdav = dav, webdavTls = davTls, webdavPort = davPort
+                            ftp = ftp, webdav = dav, webdavTls = davTls, webdavPort = davPort,
+                            httpOpen = http, httpsOpen = https
                         )
                     )
                 }

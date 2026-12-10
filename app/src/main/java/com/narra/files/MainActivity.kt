@@ -3048,8 +3048,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderLanResults(found: List<FoundService>) {
         panelContent.removeAllViews()
+        val withService = found.count { it.hasFileService() }
         panelContent.addView(TextView(this).apply {
-            text = "${found.size} 台の端末が見つかりました。接続したい項目をタップしてください。"
+            text = "${found.size} 台の端末が見つかりました（ファイル共有が見つかったのは $withService 台）。接続したい項目をタップしてください。"
             textSize = 13f
             setPadding(0, dp(4), 0, dp(6))
         })
@@ -3088,6 +3089,19 @@ class MainActivity : AppCompatActivity() {
                     text = "WebDAVサーバー"
                     setOnClickListener {
                         editConnection(null, Conn(0, "dav", host.hostname.ifEmpty { host.ip }, host.ip, host.webdavPort, "", "", "", host.webdavTls))
+                    }
+                })
+            }
+            if (!host.hasFileService()) {
+                panelContent.addView(TextView(this).apply {
+                    text = "ファイル共有（SMB/FTP/WebDAV）は見つかりませんでした。${if (host.httpOpen || host.httpsOpen) "Webページ（ルーターの管理画面など）だけが応答しています。" else ""}共有フォルダがあるはずの端末なら、共有が有効か、同じWi-Fiに接続しているか確認してください。"
+                    textSize = 12f
+                    setPadding(0, dp(2), 0, dp(4))
+                })
+                panelContent.addView(Button(this).apply {
+                    text = "この端末への接続を手動で追加"
+                    setOnClickListener {
+                        editConnection(null, Conn(0, "smb", host.hostname.ifEmpty { host.ip }, host.ip, 445, "", "", "", false))
                     }
                 })
             }

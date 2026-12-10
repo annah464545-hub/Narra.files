@@ -232,15 +232,16 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
             // 日本語ファイル名は文字化け回避のため name0, name1… のエンコード済み名前を優先する。
             val fileKeys = tempFiles.keys.filter { it.startsWith("files") }
                 .sortedBy { it.removePrefix("files").toIntOrNull() ?: 0 }
-            fileKeys.forEach { key ->
-                val tempPath = tempFiles[key] ?: return@forEach
-                val index = key.removePrefix("files")
-                val encodedName = session.parameters["name$index"]?.firstOrNull()
+            fileKeys.forEachIndexed { position, key ->
+                val tempPath = tempFiles[key] ?: return@forEachIndexed
+                // NanoHTTPDは2件目以降のフィールド名に連番を付ける（files1→files11）ため、
+                // 名前はキー末尾ではなく並び順の位置で対応付ける
+                val encodedName = session.parameters["name$position"]?.firstOrNull()
                 val rawName = encodedName?.let {
                     try { java.net.URLDecoder.decode(it, "UTF-8") } catch (e: Exception) { it }
                 } ?: session.parameters[key]?.firstOrNull() ?: ""
                 val name = File(rawName).name
-                if (name.isEmpty()) return@forEach
+                if (name.isEmpty()) return@forEachIndexed
                 val dest = uniqueFile(shareDir, name)
                 File(tempPath).inputStream().use { input ->
                     dest.outputStream().use { out -> input.copyTo(out) }
