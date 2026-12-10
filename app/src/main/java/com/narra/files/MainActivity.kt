@@ -178,8 +178,51 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun startAutoReceive() {
+        if (!prefs.autoReceive || FileServerService.running) return
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 2001)
+            }
+            val intent = Intent(this, FileServerService::class.java).putExtra("AUTO", true)
+            if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+        } catch (e: Exception) { }
+    }
+
+    private fun stopAutoReceive() {
+        if (!FileServerService.running || !FileServerService.autoStarted) return
+        if (FileServerService.pendingState == "accepted") return
+        try {
+            startService(Intent(this, FileServerService::class.java).setAction("STOP"))
+        } catch (e: Exception) { }
+    }
+
+    private fun openDirInTab(dir: File) {
+        val path = dir.absolutePath
+        val idx = tabs.indexOf(path)
+        if (idx >= 0) {
+            switchTab(idx)
+            return
+        }
+        if (tabs.getOrNull(activeTab) == NETWORK_TAB) {
+            newTab(path)
+        } else {
+            openDir(dir)
+        }
+    }
+
+    private fun handleOpenDirExtra(intent: Intent?) {
+        val path = intent?.getStringExtra("open_dir") ?: return
+        val dir = File(path)
+        if (dir.isDirectory) openDirInTab(dir)
+    }
+
     override fun onResume() {
         super.onResume()
+        startAutoReceive()
+        handleOpenDirExtra(intent)
         pendingWatchHandler.removeCallbacks(pendingWatch)
         pendingWatchHandler.post(pendingWatch)
         when (screen) {
@@ -208,6 +251,11 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        if (!isChangingConfigurations) stopAutoReceive()
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -215,6 +263,7 @@ class MainActivity : AppCompatActivity() {
             dismissedPendingId = "" // 通知タップは明示的な再表示
             showServerQr()
         }
+        handleOpenDirExtra(intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -2550,10 +2599,20 @@ class MainActivity : AppCompatActivity() {
             text = "再生が終わったら自動で次のファイルへ進む（動画・音声）"
             isChecked = prefs.autoAdvance
         }
+        val autoReceiveCb = CheckBox(this).apply {
+            text = "アプリを開いている間、自動で受信待機する（近くの端末から受け取れる）"
+            isChecked = prefs.autoReceive
+        }
+        val receiveSoundCb = CheckBox(this).apply {
+            text = "送受信が完了したときに通知音を鳴らす"
+            isChecked = prefs.receiveSound
+        }
         layout.addView(hiddenCb)
         layout.addView(dirsFirstCb)
         layout.addView(confirmCb)
         layout.addView(autoAdvanceCb)
+        layout.addView(autoReceiveCb)
+        layout.addView(receiveSoundCb)
         layout.addView(TextView(this).apply {
             text = "テーマ"
             setPadding(0, dp(12), 0, dp(4))
@@ -2581,6 +2640,9 @@ class MainActivity : AppCompatActivity() {
                 prefs.dirsFirst = dirsFirstCb.isChecked
                 prefs.confirmDelete = confirmCb.isChecked
                 prefs.autoAdvance = autoAdvanceCb.isChecked
+                prefs.autoReceive = autoReceiveCb.isChecked
+                prefs.receiveSound = receiveSoundCb.isChecked
+                if (prefs.autoReceive) startAutoReceive()
                 if (screen == Screen.BROWSE) reload()
             }
             .show()
@@ -2611,7 +2673,7 @@ class MainActivity : AppCompatActivity() {
 
         panelSectionTitle("ファイル送信・受信サーバー")
         panelContent.addView(TextView(this).apply {
-            text = "この端末でサーバーを起動すると、同じWi-Fiの端末（Fire TVやPCなど）からブラウザでファイルを送受信できます。受信したファイルは Download/NarraShare に保存されます。"
+            text = "アプリを開いている間は自動で受信待機します（設定でオフにできます）。近くのNarra Filesからは「送信」で、PCなどからはブラウザでファイルを送受信できます。受信したファイルは Download/NarraShare に保存されます。アプリを閉じている間も待機したいときは、下のボタンで手動起動してください。"
             textSize = 13f
         })
         if (FileServerService.running) {
@@ -3563,6 +3625,29 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun notifySendDone(files: List<File>) {
+        try {
+            val manager = getSystemService(android.app.NotificationManager::class.java)
+            val sound = prefs.receiveSound
+            val channelId = if (sound) "narra_done_sound" else "narra_done_silent"
+            val channel = android.app.NotificationChannel(
+                channelId, "送受信の完了",
+                if (sound) android.app.NotificationManager.IMPORTANCE_HIGH else android.app.NotificationManager.IMPORTANCE_DEFAULT
+            )
+            if (!sound) channel.setSound(null, null)
+            manager.createNotificationChannel(channel)
+            val namesText = files.joinToString("、") { it.name }
+            val notification = android.app.Notification.Builder(this, channelId)
+                .setContentTitle("${files.size} 件を送信しました")
+                .setContentText(namesText)
+                .setStyle(android.app.Notification.BigTextStyle().bigText(namesText))
+                .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+                .setAutoCancel(true)
+                .build()
+            manager.notify(2004, notification)
+        } catch (e: Exception) { }
+    }
+
     private fun sendFilesHttp(host: String, port: Int, pin: String, files: List<File>, reqId: String = "") {
         val (dialog, update) = showProgress("送信中")
         workPool.execute {
@@ -3594,10 +3679,19 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         dialog.dismiss()
                         if (res.isSuccessful && body.contains("受け取りました")) {
-                            toastLong("${files.size} 件を送信しました")
                             clearSelection()
+                            notifySendDone(files)
+                            AlertDialog.Builder(this@MainActivity)
+                                .setTitle("送信が完了しました")
+                                .setMessage(files.joinToString("\n") { it.name })
+                                .setPositiveButton("OK", null)
+                                .show()
                         } else {
-                            toastLong(if (reqId.isNotEmpty()) "送信に失敗しました" else "送信に失敗しました（PINを確認してください）")
+                            AlertDialog.Builder(this@MainActivity)
+                                .setTitle("送信に失敗しました")
+                                .setMessage(if (reqId.isNotEmpty()) "相手に届きませんでした。" else "相手に届きませんでした。PINを確認してください。")
+                                .setPositiveButton("OK", null)
+                                .show()
                         }
                     }
                 }

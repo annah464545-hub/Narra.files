@@ -32,6 +32,10 @@ class FileServerService : Service() {
         @Volatile var pendingState: String = "none" // none / waiting / accepted / rejected
         @Volatile var pendingSince: Long = 0L // 現在の状態に入った時刻（期限切れ判定用）
         @Volatile var lastReceivedCount: Int = 0
+        @Volatile var lastReceivedNames: List<String> = emptyList()
+        @Volatile var lastReceivedAt: Long = 0L
+        // アプリ表示中の自動起動かどうか（手動起動のときはアプリを閉じても止めない）
+        @Volatile var autoStarted: Boolean = false
 
         fun acceptPending() {
             if (pendingState == "waiting") {
@@ -67,9 +71,14 @@ class FileServerService : Service() {
     private var server: NarraHttpServer? = null
     private val watchHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var lastWatchedState = "none"
+    private var lastWatchedReceivedAt = 0L
     private val watchRunnable = object : Runnable {
         override fun run() {
             expireStalePending()
+            if (lastReceivedAt != lastWatchedReceivedAt) {
+                lastWatchedReceivedAt = lastReceivedAt
+                if (lastReceivedCount > 0) notifyReceived()
+            }
             val state = pendingState
             if (state != lastWatchedState) {
                 if (state == "waiting") notifyPendingRequest() else cancelPendingNotification()
@@ -112,6 +121,37 @@ class FileServerService : Service() {
             getSystemService(NotificationManager::class.java).cancel(2002)
         } catch (e: Exception) { }
     }
+
+    private fun notifyReceived() {
+        try {
+            val manager = getSystemService(NotificationManager::class.java)
+            val sound = Prefs(this).receiveSound
+            val channelId = if (sound) "narra_done_sound" else "narra_done_silent"
+            val channel = NotificationChannel(
+                channelId, "送受信の完了",
+                if (sound) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT
+            )
+            if (!sound) channel.setSound(null, null)
+            manager.createNotificationChannel(channel)
+            val openIntent = PendingIntent.getActivity(
+                this, 3,
+                Intent(this, MainActivity::class.java)
+                    .putExtra("open_dir", shareDirPath)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val namesText = lastReceivedNames.joinToString("、")
+            val notification = Notification.Builder(this, channelId)
+                .setContentTitle("${lastReceivedCount} 件を受け取りました")
+                .setContentText(namesText)
+                .setStyle(Notification.BigTextStyle().bigText("$namesText\nタップすると保存先フォルダを開きます。"))
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentIntent(openIntent)
+                .setAutoCancel(true)
+                .build()
+            manager.notify(2003, notification)
+        } catch (e: Exception) { }
+    }
     private var nsdManager: NsdManager? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
 
@@ -122,6 +162,9 @@ class FileServerService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        val auto = intent?.getBooleanExtra("AUTO", false) ?: false
+        // 手動起動が優先。自動起動は、手動で起動済みのときは上書きしない
+        if (!running || !auto) autoStarted = auto
         startServer()
         return START_STICKY
     }
@@ -150,6 +193,7 @@ class FileServerService : Service() {
         registerNsd()
         startForeground(1001, buildNotification())
         lastWatchedState = pendingState
+        lastWatchedReceivedAt = lastReceivedAt
         watchHandler.post(watchRunnable)
     }
 
@@ -355,6 +399,7 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
                 )
             }
             var saved = 0
+            val savedNames = mutableListOf<String>()
             // ファイルごとに一意なフィールド名（files0, files1…）で受け取る。
             // 日本語ファイル名は文字化け回避のため name0, name1… のエンコード済み名前を優先する。
             val fileKeys = tempFiles.keys.filter { it.startsWith("files") }
@@ -374,9 +419,14 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
                     dest.outputStream().use { out -> input.copyTo(out) }
                 }
                 saved++
+                savedNames.add(name)
+            }
+            if (saved > 0) {
+                FileServerService.lastReceivedCount = saved
+                FileServerService.lastReceivedNames = savedNames.toList()
+                FileServerService.lastReceivedAt = System.currentTimeMillis()
             }
             if (approved) {
-                FileServerService.lastReceivedCount = saved
                 FileServerService.clearPending()
             }
             newFixedLengthResponse(

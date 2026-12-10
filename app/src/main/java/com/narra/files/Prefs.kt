@@ -31,6 +31,16 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("autoAdvance", false)
         set(v) = sp.edit().putBoolean("autoAdvance", v).apply()
 
+    // アプリを開いている間、自動で受信待機（サーバー起動）するか
+    var autoReceive: Boolean
+        get() = sp.getBoolean("autoReceive", true)
+        set(v) = sp.edit().putBoolean("autoReceive", v).apply()
+
+    // 送受信完了の通知音を鳴らすか
+    var receiveSound: Boolean
+        get() = sp.getBoolean("receiveSound", true)
+        set(v) = sp.edit().putBoolean("receiveSound", v).apply()
+
     var themeMode: Int // 0=システム 1=ライト 2=ダーク
         get() = sp.getInt("themeMode", 0)
         set(v) = sp.edit().putInt("themeMode", v).apply()
