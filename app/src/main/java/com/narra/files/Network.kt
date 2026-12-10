@@ -245,8 +245,14 @@ class JcifsRemoteClient(private val conn: Conn) : RemoteClient {
 
     private fun smbFile(path: String): jcifs.smb.SmbFile = jcifs.smb.SmbFile(url(path), ctx)
 
+    private fun dirFile(path: String): jcifs.smb.SmbFile {
+        // jcifs-ngはフォルダのURL末尾にスラッシュがないと一覧取得で例外になる
+        val u = url(path)
+        return jcifs.smb.SmbFile(if (u.endsWith("/")) u else "$u/", ctx)
+    }
+
     override fun list(path: String): List<RemoteEntry> {
-        val files = smbFile(path).listFiles() ?: return emptyList()
+        val files = dirFile(path).listFiles() ?: return emptyList()
         val atRoot = joinRemote(basePath, path).isEmpty()
         return files.mapNotNull { f ->
             val name = f.name.trimEnd('/')
@@ -284,9 +290,13 @@ class JcifsRemoteClient(private val conn: Conn) : RemoteClient {
 
     private fun deleteRecursive(f: jcifs.smb.SmbFile) {
         if (f.isDirectory) {
-            f.listFiles()?.forEach { deleteRecursive(it) }
+            val dir = if (f.url.toString().endsWith("/")) f
+                else jcifs.smb.SmbFile(f.url.toString() + "/", ctx)
+            dir.listFiles()?.forEach { deleteRecursive(it) }
+            dir.delete()
+        } else {
+            f.delete()
         }
-        f.delete()
     }
 
     override fun rename(from: String, to: String): Boolean {
