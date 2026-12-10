@@ -59,8 +59,81 @@ object OriginBadge {
         "wechat" to "com.tencent.mm",
         "kakaotalk" to "com.kakao.talk",
         "viber" to "com.viber.voip",
-        "reddit" to "com.reddit.frontpage"
+        "reddit" to "com.reddit.frontpage",
+        "skype" to "com.skype.raider",
+        "slack" to "com.slack",
+        "teams" to "com.microsoft.teams",
+        "linkedin" to "com.linkedin.android"
     )
+
+    fun snsPackages(): List<String> = SNS.keys.toList()
+
+    fun snsName(pkg: String): String = SNS[pkg]?.first ?: pkg
+
+    fun isSns(pkg: String): Boolean = SNS.containsKey(pkg)
+
+    // SNSごとのファイルを集める（MediaStoreの所有者情報＋SNSフォルダの走査）
+    fun collectSnsFiles(context: Context): Map<String, List<File>> {
+        val byPkg = mutableMapOf<String, MutableMap<String, File>>()
+        fun add(pkg: String, file: File) {
+            if (!file.isFile) return
+            byPkg.getOrPut(pkg) { mutableMapOf() }[file.absolutePath] = file
+        }
+        // 1) MediaStoreの所有者情報（Download等に保存されたメディアも拾える）
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                val uri = MediaStore.Files.getContentUri("external")
+                val projection = arrayOf(
+                    MediaStore.MediaColumns.DATA,
+                    MediaStore.MediaColumns.OWNER_PACKAGE_NAME
+                )
+                context.contentResolver.query(uri, projection, null, null, null)?.use { c ->
+                    val dataIdx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+                    val ownerIdx = c.getColumnIndex(MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
+                    while (c.moveToNext()) {
+                        val owner = c.getString(ownerIdx) ?: continue
+                        if (!SNS.containsKey(owner)) continue
+                        val path = c.getString(dataIdx) ?: continue
+                        add(owner, File(path))
+                    }
+                }
+            } catch (e: Exception) { }
+        }
+        // 2) SNS専用フォルダの走査（メディア以外のファイルも拾う）
+        val roots = mutableListOf(File("/storage/emulated/0"))
+        File("/storage").listFiles()?.forEach { v ->
+            if (v.isDirectory && v.name != "emulated" && v.name != "self") roots.add(v)
+        }
+        fun walk(dir: File, pkg: String, depth: Int) {
+            if (depth > 5) return
+            val list = byPkg.getOrPut(pkg) { mutableMapOf() }
+            if (list.size >= 1000) return
+            dir.listFiles()?.forEach { f ->
+                if (f.isDirectory) {
+                    if (!f.name.startsWith(".")) walk(f, pkg, depth + 1)
+                } else {
+                    add(pkg, f)
+                }
+            }
+        }
+        roots.forEach { root ->
+            SNS.keys.forEach { pkg ->
+                val mediaDir = File(root, "Android/media/$pkg")
+                if (mediaDir.isDirectory) walk(mediaDir, pkg, 0)
+            }
+            FOLDER_HINTS.forEach { (folder, pkg) ->
+                listOf("Pictures", "Movies", "DCIM", "Download").forEach { base ->
+                    val dir = File(root, "$base/${folder.replaceFirstChar { it.uppercase() }}")
+                    if (dir.isDirectory) walk(dir, pkg, 0)
+                }
+                val legacy = File(root, folder.replaceFirstChar { it.uppercase() })
+                if (legacy.isDirectory) walk(legacy, pkg, 0)
+            }
+        }
+        return byPkg.mapValues { (_, files) ->
+            files.values.sortedByDescending { it.lastModified() }.take(1000)
+        }.filterValues { it.isNotEmpty() }
+    }
 
     private val pathCache = ConcurrentHashMap<String, String>()
     private val badgeCache = ConcurrentHashMap<String, Bitmap>()
@@ -76,7 +149,12 @@ object OriginBadge {
         }
         for (seg in segments) {
             if (SNS.containsKey(seg)) return seg
-            FOLDER_HINTS[seg.lowercase()]?.let { return it }
+            val lower = seg.lowercase()
+            FOLDER_HINTS[lower]?.let { return it }
+            // 「WhatsApp Images」のようにSNS名で始まるフォルダ名も拾う
+            for ((hint, pkg) in FOLDER_HINTS) {
+                if (lower.startsWith(hint + " ") || lower.startsWith(hint + "_") || lower.startsWith(hint + "-")) return pkg
+            }
         }
         return null
     }
@@ -139,7 +217,10 @@ object OriginBadge {
         } else {
             paint.color = info.second
             canvas.drawCircle(size / 2f, size / 2f, size * 0.36f, paint)
-            paint.color = Color.WHITE
+            // 黄色系（Snapchat・KakaoTalk等）は白文字だと読めないため、明るい色では濃い文字にする
+            val r = Color.red(info.second); val g = Color.green(info.second); val b = Color.blue(info.second)
+            val luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+            paint.color = if (luminance > 0.65) 0xFF222222.toInt() else Color.WHITE
             paint.textSize = size * 0.34f
             paint.textAlign = Paint.Align.CENTER
             paint.typeface = android.graphics.Typeface.DEFAULT_BOLD

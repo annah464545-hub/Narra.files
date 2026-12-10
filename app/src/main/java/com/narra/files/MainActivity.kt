@@ -133,6 +133,22 @@ class MainActivity : AppCompatActivity() {
     private var panelGen: Int = 0
     private var panelLoading: Boolean = false
     private var panelDirty: Boolean = false
+    // 特殊タブから「戻る」で帰る先（直前に使っていたフォルダ／ホームのタブ）
+    private var prevLocalTab: Int = -1
+    // タブへ戻ったときに即表示するための保持（表示後に裏で最新化する）
+    private val categoryCache = mutableMapOf<String, Triple<List<File>, Int, Long>>()
+    private var analyzerCache: List<Pair<File, Long>>? = null
+    private var cleanerCache: Pair<List<File>, Long>? = null
+    private var appsCache: List<AppRow>? = null
+    private var appsFilter: String = ""
+
+    private data class AppRow(
+        val app: android.content.pm.ApplicationInfo,
+        val label: String,
+        val icon: android.graphics.drawable.Drawable?,
+        val size: Long,
+        val version: String
+    )
 
     private val workPool = Executors.newSingleThreadExecutor()
 
@@ -206,6 +222,7 @@ class MainActivity : AppCompatActivity() {
                 "cleaner" -> openSpecialTab("@cleaner")
                 "bookmarks" -> openSpecialTab("@bookmarks")
                 "recents" -> openSpecialTab("@recents")
+                "sns" -> openSpecialTab("@sns")
                 "network", "remote", "lan" -> openNetworkTab()
                 else -> showHome()
             }
@@ -572,6 +589,7 @@ class MainActivity : AppCompatActivity() {
         prefs.tabPaths().forEach { tabs.add(it.ifEmpty { null }) }
         if (tabs.isEmpty()) tabs.add(null)
         activeTab = prefs.activeTab().coerceIn(0, tabs.size - 1)
+        if (!isSpecialTab(tabs[activeTab])) prevLocalTab = activeTab
         renderTabs()
     }
 
@@ -586,6 +604,8 @@ class MainActivity : AppCompatActivity() {
         path == "@cleaner" -> "クリーナー"
         path == "@bookmarks" -> "ブックマーク"
         path == "@recents" -> "最近のファイル"
+        path == "@sns" -> "SNS"
+        path.startsWith("@sns:") -> OriginBadge.snsName(path.removePrefix("@sns:"))
         path.startsWith("@cat:") -> path.removePrefix("@cat:")
         else -> File(path).name.ifEmpty { path }
     }
@@ -620,6 +640,8 @@ class MainActivity : AppCompatActivity() {
             path == "@cleaner" -> { showCleaner(); return }
             path == "@bookmarks" -> { showBookmarks(); return }
             path == "@recents" -> { showRecents(); return }
+            path == "@sns" -> { showSnsList(); return }
+            path != null && path.startsWith("@sns:") -> { openSnsFiles(path.removePrefix("@sns:")); return }
             path != null && path.startsWith("@cat:") -> {
                 val title = path.removePrefix("@cat:")
                 val exts = extsForCategory(title)
@@ -657,6 +679,8 @@ class MainActivity : AppCompatActivity() {
         path == "@bookmarks" -> screen == Screen.PANEL && panelKind == "bookmarks"
         path == "@recents" -> screen == Screen.PANEL && panelKind == "recents"
         path != null && path.startsWith("@cat:") -> screen == Screen.CATEGORY
+        path == "@sns" -> screen == Screen.PANEL && panelKind == "sns"
+        path != null && path.startsWith("@sns:") -> screen == Screen.CATEGORY
         else -> false
     }
 
@@ -665,7 +689,9 @@ class MainActivity : AppCompatActivity() {
         // そのタブの最上位の画面から戻るときだけ、別のタブへ移る（同じ表示に戻り続けないため）。
         // 検索など別の画面から戻るときは、アクティブなタブの表示に戻る。
         if (isSpecialTab(path) && forBack && isTabTopScreen(path)) {
-            val idx = tabs.indexOfFirst { !isSpecialTab(it) }
+            // 直前に使っていたフォルダ／ホームのタブへ帰る（無ければ先頭の通常タブ）
+            val idx = if (prevLocalTab in tabs.indices && !isSpecialTab(tabs[prevLocalTab])) prevLocalTab
+            else tabs.indexOfFirst { !isSpecialTab(it) }
             if (idx >= 0) {
                 switchTab(idx)
                 return
@@ -687,6 +713,7 @@ class MainActivity : AppCompatActivity() {
     private fun openNetworkTab() = openSpecialTab(NETWORK_TAB)
 
     private fun persistTabs() {
+        if (activeTab in tabs.indices && !isSpecialTab(tabs[activeTab])) prevLocalTab = activeTab
         prefs.saveTabs(tabs.map { it ?: "" }, activeTab)
     }
 
@@ -808,6 +835,7 @@ class MainActivity : AppCompatActivity() {
         tabs.removeAt(index)
         // 閉じたタブより後ろのタブは番号が1つずれるので、アクティブも合わせてずらす
         if (index < activeTab) activeTab--
+        if (index == prevLocalTab) prevLocalTab = -1 else if (index < prevLocalTab) prevLocalTab--
         if (activeTab >= tabs.size) activeTab = tabs.size - 1
         persistTabs()
         renderTabs()
@@ -1000,6 +1028,13 @@ class MainActivity : AppCompatActivity() {
                 canvas.drawCircle(22f * u, 76f * u, 12f * u, fill)
                 canvas.drawCircle(78f * u, 76f * u, 12f * u, fill)
             }
+            "sns" -> {
+                canvas.drawLine(36f * u, 50f * u, 70f * u, 28f * u, stroke)
+                canvas.drawLine(36f * u, 50f * u, 70f * u, 72f * u, stroke)
+                canvas.drawCircle(28f * u, 50f * u, 13f * u, fill)
+                canvas.drawCircle(76f * u, 24f * u, 13f * u, fill)
+                canvas.drawCircle(76f * u, 76f * u, 13f * u, fill)
+            }
             "sliders" -> {
                     canvas.drawLine(16f * u, 30f * u, 84f * u, 30f * u, stroke)
                     canvas.drawLine(16f * u, 50f * u, 84f * u, 50f * u, stroke)
@@ -1084,7 +1119,8 @@ class MainActivity : AppCompatActivity() {
             Triple("film", "映像", 0xFFB04FD8.toInt()),
             Triple("doc", "ドキュメント", 0xFF3E8FE0.toInt()),
             Triple("music", "音声", 0xFFE0526E.toInt()),
-            Triple("apps", "アプリ", 0xFF2BB3A3.toInt())
+            Triple("apps", "アプリ", 0xFF2BB3A3.toInt(),
+            Triple("sns", "SNS", 0xFF26A69A.toInt()))
         )
         cats.forEach { (glyph, label, color) ->
             val cell = iconCell(circleIcon(glyph, color, 52), label) {
@@ -1093,6 +1129,7 @@ class MainActivity : AppCompatActivity() {
                     "映像" -> openSpecialTab("@cat:映像")
                     "ドキュメント" -> openSpecialTab("@cat:ドキュメント")
                     "音声" -> openSpecialTab("@cat:音声")
+                    "SNS" -> openSpecialTab("@sns")
                     else -> openSpecialTab("@apps")
                 }
             }
@@ -1339,6 +1376,7 @@ class MainActivity : AppCompatActivity() {
         drawerItem("映像", "film", 0xFFB04FD8.toInt()) { openSpecialTab("@cat:映像") }
         drawerItem("ドキュメント", "doc", 0xFF3E8FE0.toInt()) { openSpecialTab("@cat:ドキュメント") }
         drawerItem("アプリ", "apps", 0xFF2BB3A3.toInt()) { openSpecialTab("@apps") }
+        drawerItem("SNS", "sns", 0xFF26A69A.toInt()) { openSpecialTab("@sns") }
         drawerItem("圧縮済み", "zip", 0xFF5B8DEF.toInt()) { openSpecialTab("@cat:圧縮済み") }
         drawerSection("ツール")
         drawerItem("クリーナー", "sparkle", 0xFFB08968.toInt()) { openSpecialTab("@cleaner") }
@@ -1373,6 +1411,116 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- カテゴリ・アプリ・分析・クリーナー ----------
 
+    private var snsCache: Pair<Map<String, List<File>>, Long>? = null
+
+    private fun showSnsList() {
+        panelKind = "sns"
+        showPanel("SNS")
+        panelContent.removeAllViews()
+        panelContent.addView(TextView(this).apply {
+            text = "SNSごとに、保存されたファイルをまとめて見られます。"
+            textSize = 13f
+            setPadding(0, dp(8), 0, dp(8))
+        })
+        val cached = snsCache
+        if (cached != null && System.currentTimeMillis() - cached.second < 60_000) {
+            renderSnsList(cached.first)
+            return
+        }
+        val dialog = showProgress("SNSのファイルを集めています").first
+        workPool.execute {
+            val map = OriginBadge.collectSnsFiles(this)
+            snsCache = map to System.currentTimeMillis()
+            runOnUiThread {
+                dialog.dismiss()
+                if (screen == Screen.PANEL && panelKind == "sns") renderSnsList(map)
+            }
+        }
+    }
+
+    private fun renderSnsList(map: Map<String, List<File>>) {
+        while (panelContent.childCount > 1) panelContent.removeViewAt(1)
+        if (map.isEmpty()) {
+            panelContent.addView(TextView(this).apply {
+                text = "SNSから保存されたファイルが見つかりませんでした。"
+                textSize = 14f
+                setPadding(0, dp(12), 0, 0)
+            })
+            return
+        }
+        map.entries.sortedByDescending { it.value.size }.forEach { (pkg, files) ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                background = selectableBg()
+                setOnClickListener { openSpecialTab("@sns:$pkg") }
+            }
+            row.addView(ImageView(this).apply {
+                OriginBadge.badgeBitmap(this@MainActivity, pkg)?.let { setImageBitmap(it) }
+            }, LinearLayout.LayoutParams(dp(40), dp(40)))
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, 0, 0)
+            }
+            texts.addView(TextView(this).apply {
+                text = OriginBadge.snsName(pkg)
+                textSize = 16f
+            })
+            texts.addView(TextView(this).apply {
+                text = "${files.size} 件"
+                textSize = 12f
+                setTextColor(0xFF888888.toInt())
+            })
+            row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+            panelContent.addView(row)
+        }
+    }
+
+    private fun openSnsFiles(pkg: String) {
+        if (!hasStorageAccess()) {
+            toastLong("先にファイルへのアクセス許可が必要です")
+            requestStorageAccess()
+            return
+        }
+        screen = Screen.CATEGORY
+        currentDir = null
+        categoryTitle = OriginBadge.snsName(pkg)
+        categoryExts = emptySet()
+        val gen = ++categoryGen
+        clearSelectionInternal()
+        titleView.text = categoryTitle
+        homeView.visibility = View.GONE
+        panelView.visibility = View.GONE
+        recycler.visibility = View.VISIBLE
+        pathScroll.visibility = View.GONE
+        fun render(files: List<File>) {
+            titleView.text = "$categoryTitle（${files.size}件）"
+            adapter.titleOf = { it.name }
+            adapter.subtitleOf = { f -> "${f.parentFile?.name ?: ""}  ·  ${Util.formatSize(f.length())}" }
+            adapter.items = files
+            adapter.notifyDataSetChanged()
+            emptyView.text = "見つかりませんでした"
+            emptyView.visibility = if (files.isEmpty()) View.VISIBLE else View.GONE
+            refreshBars()
+        }
+        val cached = snsCache
+        if (cached != null && System.currentTimeMillis() - cached.second < 60_000) {
+            render(cached.first[pkg] ?: emptyList())
+            return
+        }
+        val dialog = showProgress("探しています").first
+        workPool.execute {
+            val map = OriginBadge.collectSnsFiles(this)
+            snsCache = map to System.currentTimeMillis()
+            runOnUiThread {
+                dialog.dismiss()
+                if (gen != categoryGen || screen != Screen.CATEGORY) return@runOnUiThread
+                render(map[pkg] ?: emptyList())
+            }
+        }
+    }
+
     private fun openCategory(title: String, exts: Set<String>) {
         if (!hasStorageAccess()) {
             toastLong("先にファイルへのアクセス許可が必要です")
@@ -1393,28 +1541,47 @@ class MainActivity : AppCompatActivity() {
         categoryCancel?.set(true)
         val cancel = AtomicBoolean(false)
         categoryCancel = cancel
-        val (dialog, update) = showProgress("探しています") { cancel.set(true) }
+        fun renderCategory(total: Int, capped: List<File>) {
+            titleView.text = if (total > capped.size) "$categoryTitle（${total}件中${capped.size}件）" else "$categoryTitle（${capped.size}件）"
+            adapter.titleOf = { it.name }
+            adapter.subtitleOf = { f -> "${f.parentFile?.name ?: ""}  ·  ${Util.formatSize(f.length())}" }
+            adapter.items = capped
+            adapter.notifyDataSetChanged()
+            emptyView.text = "見つかりませんでした"
+            emptyView.visibility = if (capped.isEmpty()) View.VISIBLE else View.GONE
+            refreshBars()
+        }
+        // 前回の結果があれば即表示し、裏で探し直して差し替える（タブ往復で毎回待たされないため）
+        val cached = categoryCache[title]
+        if (cached != null) {
+            renderCategory(cached.second, cached.first)
+            if (System.currentTimeMillis() - cached.third < 60_000) {
+                refreshBars()
+                return
+            }
+        }
+        val dialog = if (cached == null) showProgress("探しています") { cancel.set(true) }.first else null
         workPool.execute {
             val results = mutableListOf<File>()
             storageRoots().forEach { root -> scanByExt(root, exts, results, 0, cancel) }
             results.sortByDescending { it.lastModified() }
             val capped = results.take(1000)
             runOnUiThread {
-                dialog.dismiss()
+                dialog?.dismiss()
+                // 途中で別のタブへ移っていても、探し終えた結果は保持しておく（次に戻ったときに即出せる）
+                if (!cancel.get()) categoryCache[title] = Triple(capped, results.size, System.currentTimeMillis())
                 if (gen != categoryGen || screen != Screen.CATEGORY) return@runOnUiThread
                 if (cancel.get()) {
+                    // タブは残したまま空表示にする（開き直すと再検索する）
                     toast("キャンセルしました")
-                    showHome()
+                    adapter.items = emptyList()
+                    adapter.notifyDataSetChanged()
+                    emptyView.text = "キャンセルしました（タブを開き直すと再検索します）"
+                    emptyView.visibility = View.VISIBLE
+                    refreshBars()
                     return@runOnUiThread
                 }
-                titleView.text = if (results.size > capped.size) "$categoryTitle（${results.size}件中${capped.size}件）" else "$categoryTitle（${capped.size}件）"
-                adapter.titleOf = { it.name }
-                adapter.subtitleOf = { f -> "${f.parentFile?.name ?: ""}  ·  ${Util.formatSize(f.length())}" }
-                adapter.items = capped
-                adapter.notifyDataSetChanged()
-                emptyView.text = "見つかりませんでした"
-                emptyView.visibility = if (capped.isEmpty()) View.VISIBLE else View.GONE
-                refreshBars()
+                renderCategory(results.size, capped)
             }
         }
         refreshBars()
@@ -1450,6 +1617,11 @@ class MainActivity : AppCompatActivity() {
                 adapter.items = adapter.items.filter { it.exists() }
                 adapter.notifyDataSetChanged()
                 emptyView.visibility = if (adapter.items.isEmpty()) View.VISIBLE else View.GONE
+                // 削除・移動をカテゴリの保持分にも反映する（タブへ戻ったときに古い一覧を出さないため）
+                if (screen == Screen.CATEGORY) {
+                    val old = categoryCache[categoryTitle]
+                    if (old != null) categoryCache[categoryTitle] = Triple(adapter.items, adapter.items.size, old.third)
+                }
             }
             else -> { }
         }
@@ -1476,19 +1648,14 @@ class MainActivity : AppCompatActivity() {
         panelKind = "apps"
         showPanel("アプリ")
         val gen = panelGen
-        panelLoading = true
+        // 前回の一覧があれば即表示し、裏で読み直して差し替える
+        appsCache?.let { renderAppsPanel(it, appsFilter) }
+        panelLoading = appsCache == null
         val cancel = AtomicBoolean(false)
-        val (dialog, update) = showProgress("読み込んでいます") { cancel.set(true) }
+        val dialog = if (appsCache == null) showProgress("読み込んでいます") { cancel.set(true) }.first else null
         workPool.execute {
             val pm = packageManager
             // 名前・アイコン・サイズ・バージョンは裏側で用意して、画面側は並べるだけにする
-            data class AppRow(
-                val app: android.content.pm.ApplicationInfo,
-                val label: String,
-                val icon: android.graphics.drawable.Drawable?,
-                val size: Long,
-                val version: String
-            )
             val rows = pm.getInstalledApplications(0)
                 .filter {
                     val isSystem = (it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
@@ -1505,11 +1672,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 .sortedBy { it.label.lowercase() }
             runOnUiThread {
-                dialog.dismiss()
+                dialog?.dismiss()
+                if (!cancel.get()) appsCache = rows
                 if (gen != panelGen || screen != Screen.PANEL || panelKind != "apps") return@runOnUiThread
                 panelLoading = false
-                panelContent.removeAllViews()
                 if (cancel.get()) {
+                    panelContent.removeAllViews()
                     panelContent.addView(TextView(this).apply {
                         text = "キャンセルしました"
                         textSize = 13f
@@ -1520,7 +1688,14 @@ class MainActivity : AppCompatActivity() {
                     })
                     return@runOnUiThread
                 }
-                fun renderApps(filter: String) {
+                renderAppsPanel(rows, appsFilter)
+            }
+        }
+    }
+
+    private fun renderAppsPanel(rows: List<AppRow>, filter: String) {
+        appsFilter = filter
+        appsFilterRender = { renderAppsPanel(rows, it) }
                 panelContent.removeAllViews()
                 val shown = if (filter.isEmpty()) rows else rows.filter {
                     it.label.contains(filter, ignoreCase = true) || it.app.packageName.contains(filter, ignoreCase = true)
@@ -1533,7 +1708,7 @@ class MainActivity : AppCompatActivity() {
                 if (filter.isNotEmpty()) {
                     panelContent.addView(Button(this).apply {
                         text = "検索を解除して全件表示"
-                        setOnClickListener { renderApps("") }
+                        setOnClickListener { renderAppsPanel(rows, "") }
                     })
                 }
                 shown.forEach { r ->
@@ -1562,11 +1737,6 @@ class MainActivity : AppCompatActivity() {
                     panelContent.addView(row)
                 }
                 }
-                appsFilterRender = { renderApps(it) }
-                renderApps("")
-            }
-        }
-    }
 
     private fun showAppSearchDialog() {
         val render = appsFilterRender
@@ -1652,9 +1822,11 @@ class MainActivity : AppCompatActivity() {
         panelKind = "analyzer"
         showPanel("領域分析ツール")
         val gen = panelGen
-        panelLoading = true
+        // 前回の結果があれば即表示し、裏で計算し直して差し替える
+        analyzerCache?.let { renderAnalyzer(it, false) }
+        panelLoading = analyzerCache == null
         val cancel = AtomicBoolean(false)
-        val (dialog, update) = showProgress("計算しています") { cancel.set(true) }
+        val dialog = if (analyzerCache == null) showProgress("計算しています") { cancel.set(true) }.first else null
         workPool.execute {
             val rows = mutableListOf<Pair<File, Long>>()
             storageRoots().forEach { root ->
@@ -1667,31 +1839,36 @@ class MainActivity : AppCompatActivity() {
             }
             rows.sortByDescending { it.second }
             runOnUiThread {
-                dialog.dismiss()
+                dialog?.dismiss()
+                if (!cancel.get()) analyzerCache = rows
                 if (gen != panelGen || screen != Screen.PANEL || panelKind != "analyzer") return@runOnUiThread
                 panelLoading = false
-                panelContent.removeAllViews()
-                if (cancel.get()) {
-                    panelContent.addView(TextView(this).apply {
-                        text = "キャンセルしました"
-                        textSize = 13f
-                    })
-                    return@runOnUiThread
-                }
-                panelContent.addView(TextView(this).apply {
-                    text = "容量の大きい順（タップでフォルダを開きます）\n※ Android/data など他アプリの専用領域はAndroidの制限で正確に測れません。.NarraTrash はゴミ箱です。"
-                    textSize = 13f
-                    setPadding(0, 0, 0, dp(8))
-                })
-                rows.take(50).forEach { (f, size) ->
-                    val row = recentRow(f) { if (f.isDirectory) openDir(f) else openFile(f) }
-                    (row.getChildAt(1) as LinearLayout).addView(TextView(this).apply {
-                        text = Util.formatSize(size)
-                        textSize = 12f
-                    })
-                    panelContent.addView(row)
-                }
+                renderAnalyzer(rows, cancel.get())
             }
+        }
+    }
+
+    private fun renderAnalyzer(rows: List<Pair<File, Long>>, cancelled: Boolean) {
+        panelContent.removeAllViews()
+        if (cancelled) {
+            panelContent.addView(TextView(this).apply {
+                text = "キャンセルしました"
+                textSize = 13f
+            })
+            return
+        }
+        panelContent.addView(TextView(this).apply {
+            text = "容量の大きい順（タップでフォルダを開きます）\n※ Android/data など他アプリの専用領域はAndroidの制限で正確に測れません。.NarraTrash はゴミ箱です。"
+            textSize = 13f
+            setPadding(0, 0, 0, dp(8))
+        })
+        rows.take(50).forEach { (f, size) ->
+            val row = recentRow(f) { if (f.isDirectory) openDir(f) else openFile(f) }
+            (row.getChildAt(1) as LinearLayout).addView(TextView(this).apply {
+                text = Util.formatSize(size)
+                textSize = 12f
+            })
+            panelContent.addView(row)
         }
     }
 
@@ -1704,30 +1881,39 @@ class MainActivity : AppCompatActivity() {
         panelKind = "cleaner"
         showPanel("クリーナー")
         val gen = panelGen
-        panelLoading = true
+        // 前回の結果があれば即表示し、裏で調べ直して差し替える
+        cleanerCache?.let { renderCleaner(it.first, it.second, false) }
+        panelLoading = cleanerCache == null
         val cancel = AtomicBoolean(false)
-        val (dialog, update) = showProgress("調べています") { cancel.set(true) }
+        val dialog = if (cleanerCache == null) showProgress("調べています") { cancel.set(true) }.first else null
         workPool.execute {
             val junk = mutableListOf<File>()
             storageRoots().forEach { root -> scanJunk(root, junk, 0, cancel) }
             val totalSize = junk.sumOf { FileOps.sizeOf(it) }
             runOnUiThread {
-                dialog.dismiss()
+                dialog?.dismiss()
+                if (!cancel.get()) cleanerCache = junk.toList() to totalSize
                 if (gen != panelGen || screen != Screen.PANEL || panelKind != "cleaner") return@runOnUiThread
                 panelLoading = false
-                panelContent.removeAllViews()
-                if (cancel.get()) {
-                    panelContent.addView(TextView(this).apply {
-                        text = "キャンセルしました"
-                        textSize = 13f
-                    })
-                    return@runOnUiThread
-                }
-                panelContent.addView(TextView(this).apply {
-                    text = "不要ファイル候補 ${junk.size} 件（合計 ${Util.formatSize(totalSize)}）\n一時ファイル・ログ・空フォルダ・サムネイルキャッシュが対象です。削除はゴミ箱へ移動します。"
-                    textSize = 13f
-                    setPadding(0, 0, 0, dp(10))
-                })
+                renderCleaner(junk, totalSize, cancel.get())
+            }
+        }
+    }
+
+    private fun renderCleaner(junk: List<File>, totalSize: Long, cancelled: Boolean) {
+        panelContent.removeAllViews()
+        if (cancelled) {
+            panelContent.addView(TextView(this).apply {
+                text = "キャンセルしました"
+                textSize = 13f
+            })
+            return
+        }
+        panelContent.addView(TextView(this).apply {
+            text = "不要ファイル候補 ${junk.size} 件（合計 ${Util.formatSize(totalSize)}）\n一時ファイル・ログ・空フォルダ・サムネイルキャッシュが対象です。削除はゴミ箱へ移動します。"
+            textSize = 13f
+            setPadding(0, 0, 0, dp(10))
+        })
                 if (junk.isNotEmpty()) {
                     panelContent.addView(Button(this).apply {
                         text = "すべてゴミ箱へ移動"
@@ -1743,6 +1929,7 @@ class MainActivity : AppCompatActivity() {
                                         runOnUiThread {
                                             d2.dismiss()
                                             toast("$okCount 件をゴミ箱へ移動しました")
+                                            cleanerCache = null
                                             showCleaner()
                                         }
                                     }
@@ -1755,8 +1942,6 @@ class MainActivity : AppCompatActivity() {
                         panelContent.addView(recentRow(f) { if (f.isDirectory) openDir(f) else openFile(f) })
                     }
                 }
-            }
-        }
     }
 
     private fun scanJunk(dir: File, out: MutableList<File>, depth: Int, cancel: AtomicBoolean) {
