@@ -30,15 +30,37 @@ class FileServerService : Service() {
         @Volatile var pendingSender: String = ""
         @Volatile var pendingFiles: List<String> = emptyList()
         @Volatile var pendingState: String = "none" // none / waiting / accepted / rejected
+        @Volatile var pendingSince: Long = 0L // 現在の状態に入った時刻（期限切れ判定用）
         @Volatile var lastReceivedCount: Int = 0
 
-        fun acceptPending() { if (pendingState == "waiting") pendingState = "accepted" }
-        fun rejectPending() { if (pendingState == "waiting") pendingState = "rejected" }
+        fun acceptPending() {
+            if (pendingState == "waiting") {
+                pendingState = "accepted"
+                pendingSince = System.currentTimeMillis()
+            }
+        }
+        fun rejectPending() {
+            if (pendingState == "waiting") {
+                pendingState = "rejected"
+                pendingSince = System.currentTimeMillis()
+            }
+        }
         fun clearPending() {
             pendingId = ""
             pendingSender = ""
             pendingFiles = emptyList()
             pendingState = "none"
+            pendingSince = 0L
+        }
+
+        // 送信側が諦めたリクエストが「waiting」のまま残らないように期限切れにする。
+        // 送信側の待ちは90秒なので、受信側は120秒で切る。拒否済みは30秒で片付ける。
+        // 「accepted」はアップロード中（本文の読み取り完了後に判定される）ため期限切れにしない。
+        fun expireStalePending(now: Long = System.currentTimeMillis()) {
+            if (pendingSince <= 0L) return
+            val age = now - pendingSince
+            if (pendingState == "waiting" && age > 120_000L) clearPending()
+            else if (pendingState == "rejected" && age > 30_000L) clearPending()
         }
     }
 
@@ -47,6 +69,7 @@ class FileServerService : Service() {
     private var lastWatchedState = "none"
     private val watchRunnable = object : Runnable {
         override fun run() {
+            expireStalePending()
             val state = pendingState
             if (state != lastWatchedState) {
                 if (state == "waiting") notifyPendingRequest() else cancelPendingNotification()
@@ -133,6 +156,7 @@ class FileServerService : Service() {
     private fun stopServer() {
         watchHandler.removeCallbacks(watchRunnable)
         cancelPendingNotification()
+        clearPending()
         try { server?.stop() } catch (e: Exception) { }
         server = null
         unregisterNsd()
@@ -310,6 +334,7 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
             FileServerService.pendingSender = sender
             FileServerService.pendingFiles = names
             FileServerService.pendingState = "waiting"
+            FileServerService.pendingSince = System.currentTimeMillis()
             newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", id)
         } catch (e: Exception) {
             newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "text/plain; charset=utf-8", "error")

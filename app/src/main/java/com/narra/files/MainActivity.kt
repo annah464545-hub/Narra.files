@@ -212,6 +212,7 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra("show_receive", false) && FileServerService.running && !receiveDialogShowing) {
+            dismissedPendingId = "" // 通知タップは明示的な再表示
             showServerQr()
         }
     }
@@ -2732,10 +2733,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var receiveDialogShowing = false
+    // ユーザーが受信画面を閉じたリクエストは、同じリクエストの間は自動で再表示しない
+    // （通知をタップしたときだけ開き直す）。閉じても1秒ごとに開き直す不具合の修正。
+    private var dismissedPendingId = ""
     private val pendingWatchHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val pendingWatch = object : Runnable {
         override fun run() {
-            if (FileServerService.running && FileServerService.pendingState == "waiting" && !receiveDialogShowing) {
+            if (FileServerService.running && FileServerService.pendingState == "waiting" &&
+                !receiveDialogShowing && FileServerService.pendingId != dismissedPendingId
+            ) {
                 showServerQr()
             }
             pendingWatchHandler.postDelayed(this, 1000)
@@ -2832,6 +2838,9 @@ class MainActivity : AppCompatActivity() {
         dialog.setOnDismissListener {
             handler.removeCallbacks(poll)
             receiveDialogShowing = false
+            if (FileServerService.pendingState == "waiting") {
+                dismissedPendingId = FileServerService.pendingId
+            }
         }
         receiveDialogShowing = true
         dialog.show()
