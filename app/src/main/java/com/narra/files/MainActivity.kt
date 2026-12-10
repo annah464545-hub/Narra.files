@@ -198,18 +198,18 @@ class MainActivity : AppCompatActivity() {
             }
             "CATEGORY" -> {
                 val exts = (savedInstanceState?.getString("catExts") ?: "").split(",").filter { it.isNotEmpty() }.toSet()
-                if (exts.isNotEmpty()) openCategory(savedInstanceState?.getString("catTitle") ?: "カテゴリ", exts) else showHome()
+                if (exts.isNotEmpty()) openSpecialTab("@cat:" + (savedInstanceState?.getString("catTitle") ?: "カテゴリ")) else showHome()
             }
             "PANEL" -> when (savedInstanceState?.getString("panelKind")) {
-                "apps" -> showApps()
-                "analyzer" -> showAnalyzer()
-                "cleaner" -> showCleaner()
-                "bookmarks" -> showBookmarks()
-                "recents" -> showRecents()
+                "apps" -> openSpecialTab("@apps")
+                "analyzer" -> openSpecialTab("@analyzer")
+                "cleaner" -> openSpecialTab("@cleaner")
+                "bookmarks" -> openSpecialTab("@bookmarks")
+                "recents" -> openSpecialTab("@recents")
                 "network", "remote", "lan" -> openNetworkTab()
                 else -> showHome()
             }
-            "TRASH" -> showTrash()
+            "TRASH" -> openSpecialTab("@trash")
             else -> restoreActiveTab()
         }
     }
@@ -233,7 +233,7 @@ class MainActivity : AppCompatActivity() {
             switchTab(idx)
             return
         }
-        if (tabs.getOrNull(activeTab) == NETWORK_TAB) {
+        if (isSpecialTab(tabs.getOrNull(activeTab))) {
             newTab(path)
         } else {
             openDir(dir)
@@ -574,7 +574,58 @@ class MainActivity : AppCompatActivity() {
         renderTabs()
     }
 
+    private fun isSpecialTab(path: String?): Boolean = path != null && path.startsWith("@")
+
+    private fun tabLabel(path: String?): String = when {
+        path == null -> "ホーム"
+        path == NETWORK_TAB -> "ネットワーク"
+        path == "@trash" -> "ゴミ箱"
+        path == "@apps" -> "アプリ"
+        path == "@analyzer" -> "領域分析"
+        path == "@cleaner" -> "クリーナー"
+        path == "@bookmarks" -> "ブックマーク"
+        path == "@recents" -> "最近のファイル"
+        path.startsWith("@cat:") -> path.removePrefix("@cat:")
+        else -> File(path).name.ifEmpty { path }
+    }
+
+    private fun extsForCategory(title: String): Set<String> = when (title) {
+        "画像", "写真" -> IMAGE_EXTS
+        "映像", "映画" -> VIDEO_EXTS
+        "ドキュメント" -> DOC_EXTS
+        "音声", "音楽" -> AUDIO_EXTS
+        "圧縮済み" -> ARCHIVE_EXTS
+        else -> emptySet()
+    }
+
+    private fun openSpecialTab(sentinel: String) {
+        val idx = tabs.indexOf(sentinel)
+        if (idx >= 0) {
+            switchTab(idx)
+            return
+        }
+        tabs.add(sentinel)
+        activeTab = tabs.size - 1
+        persistTabs()
+        renderTabs()
+        showTabContent(sentinel)
+    }
+
     private fun showTabContent(path: String?) {
+        when {
+            path == "@trash" -> { showTrash(); return }
+            path == "@apps" -> { showApps(); return }
+            path == "@analyzer" -> { showAnalyzer(); return }
+            path == "@cleaner" -> { showCleaner(); return }
+            path == "@bookmarks" -> { showBookmarks(); return }
+            path == "@recents" -> { showRecents(); return }
+            path != null && path.startsWith("@cat:") -> {
+                val title = path.removePrefix("@cat:")
+                val exts = extsForCategory(title)
+                if (exts.isNotEmpty()) openCategory(title, exts) else showHome()
+                return
+            }
+        }
         if (path == NETWORK_TAB) {
             // ネットワークタブに戻ったときは、離れる前の状態（リモート閲覧中／LAN検索結果）を復元する
             when {
@@ -595,12 +646,25 @@ class MainActivity : AppCompatActivity() {
         if (dir != null && dir.isDirectory && hasStorageAccess()) openDir(dir) else showHome()
     }
 
+    // そのタブの最上位の画面を表示しているか（戻るでタブを離れる判定に使う）
+    private fun isTabTopScreen(path: String?): Boolean = when {
+        path == NETWORK_TAB -> screen == Screen.PANEL && panelKind == "network"
+        path == "@trash" -> screen == Screen.TRASH
+        path == "@apps" -> screen == Screen.PANEL && panelKind == "apps"
+        path == "@analyzer" -> screen == Screen.PANEL && panelKind == "analyzer"
+        path == "@cleaner" -> screen == Screen.PANEL && panelKind == "cleaner"
+        path == "@bookmarks" -> screen == Screen.PANEL && panelKind == "bookmarks"
+        path == "@recents" -> screen == Screen.PANEL && panelKind == "recents"
+        path != null && path.startsWith("@cat:") -> screen == Screen.CATEGORY
+        else -> false
+    }
+
     private fun restoreActiveTab(forBack: Boolean = false) {
         val path = tabs.getOrNull(activeTab)
-        // ネットワーク画面そのものから戻るときだけ、別のタブへ移る（ネットワーク表示に戻り続けないため）。
-        // 検索や他のパネルから戻るときは、アクティブなタブ（ネットワーク含む）の表示に戻る。
-        if (path == NETWORK_TAB && forBack && screen == Screen.PANEL && panelKind == "network") {
-            val idx = tabs.indexOfFirst { it != NETWORK_TAB }
+        // そのタブの最上位の画面から戻るときだけ、別のタブへ移る（同じ表示に戻り続けないため）。
+        // 検索など別の画面から戻るときは、アクティブなタブの表示に戻る。
+        if (isSpecialTab(path) && forBack && isTabTopScreen(path)) {
+            val idx = tabs.indexOfFirst { !isSpecialTab(it) }
             if (idx >= 0) {
                 switchTab(idx)
                 return
@@ -615,22 +679,11 @@ class MainActivity : AppCompatActivity() {
     // ローカル側の作業フォルダ。ネットワークタブ表示中は「最後に開いていたフォルダ」を使う
     private fun localStartDir(): File {
         lastLocalDir?.takeIf { it.isDirectory }?.let { return it }
-        tabs.firstOrNull { it != null && it != NETWORK_TAB }?.let { File(it) }?.takeIf { it.isDirectory }?.let { return it }
+        tabs.firstOrNull { it != null && !isSpecialTab(it) }?.let { File(it) }?.takeIf { it.isDirectory }?.let { return it }
         return File(Environment.getExternalStorageDirectory(), "Download")
     }
 
-    private fun openNetworkTab() {
-        val idx = tabs.indexOf(NETWORK_TAB)
-        if (idx >= 0) {
-            switchTab(idx)
-            return
-        }
-        tabs.add(NETWORK_TAB)
-        activeTab = tabs.size - 1
-        persistTabs()
-        renderTabs()
-        showNetwork()
-    }
+    private fun openNetworkTab() = openSpecialTab(NETWORK_TAB)
 
     private fun persistTabs() {
         prefs.saveTabs(tabs.map { it ?: "" }, activeTab)
@@ -638,8 +691,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun setActiveTabPath(path: String?) {
         if (tabs.isEmpty()) return
-        if (tabs[activeTab] == NETWORK_TAB && path != NETWORK_TAB) {
-            // ネットワークタブはフォルダ表示に変えない。同じ場所のタブがあればそこへ移り、
+        if (isSpecialTab(tabs[activeTab]) && path != tabs[activeTab]) {
+            // 特殊タブ（ネットワーク・ゴミ箱・カテゴリ等）はフォルダ表示に変えない。同じ場所のタブがあればそこへ移り、
             // なければ新しいタブで開く（既存のフォルダタブの場所を上書きしないため）
             val existing = tabs.indexOf(path)
             if (existing >= 0) {
@@ -674,11 +727,7 @@ class MainActivity : AppCompatActivity() {
                 setPadding(dp(12), dp(5), dp(6), dp(5))
             }
             chip.addView(TextView(this).apply {
-                text = when {
-                    path == null -> "ホーム"
-                    path == NETWORK_TAB -> "ネットワーク"
-                    else -> File(path).name.ifEmpty { path }
-                }
+                text = tabLabel(path)
                 textSize = 13f
                 maxLines = 1
                 maxWidth = dp(140)
@@ -725,6 +774,7 @@ class MainActivity : AppCompatActivity() {
             val showing = when {
                 path == NETWORK_TAB -> screen == Screen.PANEL &&
                     (panelKind == "network" || panelKind == "remote" || panelKind == "lan")
+                isSpecialTab(path) -> isTabTopScreen(path)
                 path == null -> screen == Screen.HOME
                 else -> screen == Screen.BROWSE && currentDir?.absolutePath == path
             }
@@ -1029,20 +1079,20 @@ class MainActivity : AppCompatActivity() {
         // カテゴリ（写真・映画・ドキュメント・音楽・アプリ）
         val catRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val cats = listOf(
-            Triple("photo", "写真", 0xFFF5A623.toInt()),
-            Triple("film", "映画", 0xFFB04FD8.toInt()),
+            Triple("photo", "画像", 0xFFF5A623.toInt()),
+            Triple("film", "映像", 0xFFB04FD8.toInt()),
             Triple("doc", "ドキュメント", 0xFF3E8FE0.toInt()),
-            Triple("music", "音楽", 0xFFE0526E.toInt()),
+            Triple("music", "音声", 0xFFE0526E.toInt()),
             Triple("apps", "アプリ", 0xFF2BB3A3.toInt())
         )
         cats.forEach { (glyph, label, color) ->
             val cell = iconCell(circleIcon(glyph, color, 52), label) {
                 when (label) {
-                    "写真" -> openCategory("写真", IMAGE_EXTS)
-                    "映画" -> openCategory("映画", VIDEO_EXTS)
-                    "ドキュメント" -> openCategory("ドキュメント", DOC_EXTS)
-                    "音楽" -> openCategory("音楽", AUDIO_EXTS)
-                    else -> showApps()
+                    "画像" -> openSpecialTab("@cat:画像")
+                    "映像" -> openSpecialTab("@cat:映像")
+                    "ドキュメント" -> openSpecialTab("@cat:ドキュメント")
+                    "音声" -> openSpecialTab("@cat:音声")
+                    else -> openSpecialTab("@apps")
                 }
             }
             catRow.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
@@ -1087,7 +1137,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             background = cardBg()
             setPadding(dp(12), dp(12), dp(12), dp(12))
-            setOnClickListener { showAnalyzer() }
+            setOnClickListener { openSpecialTab("@analyzer") }
         }
         analyzerCard.addView(circleIcon("pie", 0xFF3E8FE0.toInt(), 48))
         val aTexts = LinearLayout(this).apply {
@@ -1114,15 +1164,15 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
         val tools: List<Triple<String, String, () -> Unit>> = listOf(
-            Triple("sparkle", "クリーナー") { showCleaner() },
-            Triple("zip", "圧縮済み") { openCategory("圧縮済み", ARCHIVE_EXTS) },
+            Triple("sparkle", "クリーナー") { openSpecialTab("@cleaner") },
+            Triple("zip", "圧縮済み") { openSpecialTab("@cat:圧縮済み") },
             Triple("pencil", "テキストエディタ") { openTextEditorFromMenu() },
-            Triple("trash", "ごみ箱") { showTrash() },
+            Triple("trash", "ごみ箱") { openSpecialTab("@trash") },
             Triple("download", "ダウンロード") { openDir(File(Environment.getExternalStorageDirectory(), "Download")) },
-            Triple("star", "ブックマーク") { showBookmarks() },
-            Triple("clock", "最近のファイル") { showRecents() },
+            Triple("star", "ブックマーク") { openSpecialTab("@bookmarks") },
+            Triple("clock", "最近のファイル") { openSpecialTab("@recents") },
             Triple("search", "検索") { showGlobalSearchDialog() },
-            Triple("pie", "領域分析") { showAnalyzer() },
+            Triple("pie", "領域分析") { openSpecialTab("@analyzer") },
             Triple("network", "ネットワーク") { openNetworkTab() },
             Triple("sliders", "すべてのツール") { showAllTools() }
         )
@@ -1153,7 +1203,7 @@ class MainActivity : AppCompatActivity() {
             "DCIM" to "カメラ・画像 (DCIM)",
             "Pictures" to "画像 (Pictures)",
             "Movies" to "動画 (Movies)",
-            "Music" to "音楽 (Music)",
+            "Music" to "音声 (Music)",
             "Documents" to "ドキュメント"
         ).map { File(internal, it.first) to it.second }.filter { it.first.exists() }
         if (shortcuts.isNotEmpty()) {
@@ -1283,17 +1333,17 @@ class MainActivity : AppCompatActivity() {
         }
         drawerItem("ダウンロード", "download", 0xFF5B8DEF.toInt()) { openDir(File(Environment.getExternalStorageDirectory(), "Download")) }
         drawerSection("ライブラリ")
-        drawerItem("写真", "photo", 0xFFF5A623.toInt()) { openCategory("写真", IMAGE_EXTS) }
-        drawerItem("音楽", "music", 0xFFE0526E.toInt()) { openCategory("音楽", AUDIO_EXTS) }
-        drawerItem("映画", "film", 0xFFB04FD8.toInt()) { openCategory("映画", VIDEO_EXTS) }
-        drawerItem("ドキュメント", "doc", 0xFF3E8FE0.toInt()) { openCategory("ドキュメント", DOC_EXTS) }
-        drawerItem("アプリ", "apps", 0xFF2BB3A3.toInt()) { showApps() }
-        drawerItem("圧縮済み", "zip", 0xFF5B8DEF.toInt()) { openCategory("圧縮済み", ARCHIVE_EXTS) }
+        drawerItem("画像", "photo", 0xFFF5A623.toInt()) { openSpecialTab("@cat:画像") }
+        drawerItem("音声", "music", 0xFFE0526E.toInt()) { openSpecialTab("@cat:音声") }
+        drawerItem("映像", "film", 0xFFB04FD8.toInt()) { openSpecialTab("@cat:映像") }
+        drawerItem("ドキュメント", "doc", 0xFF3E8FE0.toInt()) { openSpecialTab("@cat:ドキュメント") }
+        drawerItem("アプリ", "apps", 0xFF2BB3A3.toInt()) { openSpecialTab("@apps") }
+        drawerItem("圧縮済み", "zip", 0xFF5B8DEF.toInt()) { openSpecialTab("@cat:圧縮済み") }
         drawerSection("ツール")
-        drawerItem("クリーナー", "sparkle", 0xFFB08968.toInt()) { showCleaner() }
-        drawerItem("領域分析ツール", "pie", 0xFF66BB6A.toInt()) { showAnalyzer() }
+        drawerItem("クリーナー", "sparkle", 0xFFB08968.toInt()) { openSpecialTab("@cleaner") }
+        drawerItem("領域分析ツール", "pie", 0xFF66BB6A.toInt()) { openSpecialTab("@analyzer") }
         drawerItem("テキストエディタ", "pencil", 0xFF42A5F5.toInt()) { openTextEditorFromMenu() }
-        drawerItem("ゴミ箱", "trash", 0xFF78909C.toInt()) { showTrash() }
+        drawerItem("ゴミ箱", "trash", 0xFF78909C.toInt()) { openSpecialTab("@trash") }
         drawerItem("ネットワーク", "network", 0xFF42A5F5.toInt()) { openNetworkTab() }
         drawerSection("その他")
         drawerItem("設定", "sliders", 0xFF90A4AE.toInt()) { showSettings() }
@@ -2500,16 +2550,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAllTools() {
         val tools = listOf(
-            "クリーナー" to { showCleaner() },
-            "領域分析ツール" to { showAnalyzer() },
-            "アプリ（APKバックアップ）" to { showApps() },
-            "圧縮済み" to { openCategory("圧縮済み", ARCHIVE_EXTS) },
+            "クリーナー" to { openSpecialTab("@cleaner") },
+            "領域分析ツール" to { openSpecialTab("@analyzer") },
+            "アプリ（APKバックアップ）" to { openSpecialTab("@apps") },
+            "圧縮済み" to { openSpecialTab("@cat:圧縮済み") },
             "テキストエディタ" to { openTextEditorFromMenu() },
             "検索" to { showGlobalSearchDialog() },
-            "ブックマーク" to { showBookmarks() },
-            "最近のファイル" to { showRecents() },
+            "ブックマーク" to { openSpecialTab("@bookmarks") },
+            "最近のファイル" to { openSpecialTab("@recents") },
             "ダウンロード" to { openDir(File(Environment.getExternalStorageDirectory(), "Download")) },
-            "ゴミ箱" to { showTrash() },
+            "ゴミ箱" to { openSpecialTab("@trash") },
             "ネットワーク" to { openNetworkTab() },
             "設定" to { showSettings() }
         )
@@ -2559,7 +2609,7 @@ class MainActivity : AppCompatActivity() {
                         currentDir?.let { intent.putExtra("dir", it.absolutePath) }
                         startActivity(intent)
                     }
-                    "ゴミ箱" -> showTrash()
+                    "ゴミ箱" -> openSpecialTab("@trash")
                     "ゴミ箱を空にする" -> {
                         AlertDialog.Builder(this)
                             .setTitle("ゴミ箱を空にする")
