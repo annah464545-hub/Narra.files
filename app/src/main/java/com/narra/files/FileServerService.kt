@@ -266,13 +266,6 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
         }
     }
 
-    private fun formatSize(bytes: Long): String = when {
-        bytes >= 1024L * 1024 * 1024 -> String.format("%.1f GB", bytes / 1024.0 / 1024 / 1024)
-        bytes >= 1024L * 1024 -> String.format("%.1f MB", bytes / 1024.0 / 1024)
-        bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
-        else -> "$bytes B"
-    }
-
     private fun handleUpload(session: IHTTPSession): Response {
         val tempFiles = HashMap<String, String>()
         return try {
