@@ -36,6 +36,19 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("autoReceive", true)
         set(v) = sp.edit().putBoolean("autoReceive", v).apply()
 
+    // 受信サーバーの待機方式：0=自動待機（アプリを開いている間） 1=常時待機（閉じても待機） 2=手動起動
+    // 旧設定（autoReceiveのオン/オフ）からは初回だけ移行する
+    var receiveMode: Int
+        get() {
+            if (!sp.contains("receiveMode")) {
+                val migrated = if (autoReceive) 0 else 2
+                sp.edit().putInt("receiveMode", migrated).apply()
+                return migrated
+            }
+            return sp.getInt("receiveMode", 0)
+        }
+        set(v) = sp.edit().putInt("receiveMode", v).apply()
+
     // 送受信完了の通知音を鳴らすか
     var receiveSound: Boolean
         get() = sp.getBoolean("receiveSound", true)

@@ -43,15 +43,27 @@ class FileServerService : Service() {
         // 手動で停止したら、アプリを開き直すまで自動待機を再開しない
         @Volatile var autoSuppressed: Boolean = false
 
-        // 自動受信待機を開始する（設定オン・未起動・手動停止中でないときだけ）
+        // 待機方式に応じて受信待機を開始する
+        // 自動待機：手動停止中でなければAUTO起動。常時待機：手動起動として開始。手動起動：何もしない
         fun ensureAutoStarted(context: android.content.Context) {
-            if (running || autoSuppressed) return
+            if (running) return
             val prefs = Prefs(context)
-            if (!prefs.autoReceive || prefs.autoReceiveSuppressed) return
-            try {
-                val intent = Intent(context, FileServerService::class.java).putExtra("AUTO", true)
-                if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
-            } catch (e: Exception) { }
+            when (prefs.receiveMode) {
+                0 -> {
+                    if (autoSuppressed || prefs.autoReceiveSuppressed) return
+                    try {
+                        val intent = Intent(context, FileServerService::class.java).putExtra("AUTO", true)
+                        if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
+                    } catch (e: Exception) { }
+                }
+                1 -> {
+                    try {
+                        val intent = Intent(context, FileServerService::class.java)
+                        if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
+                    } catch (e: Exception) { }
+                }
+                else -> { }
+            }
         }
 
         // 自動起動分だけを止める。許可待ち・受信中・アップロード中は止めない
@@ -118,7 +130,7 @@ class FileServerService : Service() {
             // （従来は誰も止めず、サーバーが稼働し続けていた）。
             // 設定で自動待機をオフにした場合も、受信が一段落したら前面でも止める
             // （オフにした瞬間に受信中だと止められず、その後も稼働し続けていたため）。
-            val autoOff = !Prefs(this@FileServerService).autoReceive
+            val autoOff = Prefs(this@FileServerService).receiveMode != 0
             if (autoStarted && !uploading &&
                 pendingState != "accepted" && pendingState != "waiting" &&
                 (!appForeground || autoOff)
@@ -222,7 +234,10 @@ class FileServerService : Service() {
         if (intent?.action == "STOP") {
             // 通知・画面からの停止は手動停止として扱い、手動起動するまで自動待機を再開しない
             autoSuppressed = true
-            Prefs(this).autoReceiveSuppressed = true
+            val prefs = Prefs(this)
+            prefs.autoReceiveSuppressed = true
+            // 常時待機中に止めたら、手動起動に切り替えて止まったままにする
+            if (prefs.receiveMode == 1) prefs.receiveMode = 2
             stopSelf()
             return START_NOT_STICKY
         }

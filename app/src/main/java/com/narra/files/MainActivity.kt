@@ -240,7 +240,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startAutoReceive() {
-        if (!prefs.autoReceive || FileServerService.running || FileServerService.autoSuppressed) return
+        if (prefs.receiveMode == 2 || FileServerService.running) return
+        if (prefs.receiveMode == 0 && FileServerService.autoSuppressed) return
         try {
             if (android.os.Build.VERSION.SDK_INT >= 33 &&
                 checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -2978,10 +2979,6 @@ class MainActivity : AppCompatActivity() {
             text = "再生が終わったら自動で次のファイルへ進む（動画・音声）"
             isChecked = prefs.autoAdvance
         }
-        val autoReceiveCb = CheckBox(this).apply {
-            text = "アプリを開いている間、自動で受信待機する（近くの端末から受け取れる）"
-            isChecked = prefs.autoReceive
-        }
         val receiveSoundCb = CheckBox(this).apply {
             text = "送受信が完了したときに通知音を鳴らす"
             isChecked = prefs.receiveSound
@@ -2994,49 +2991,48 @@ class MainActivity : AppCompatActivity() {
         layout.addView(dirsFirstCb)
         layout.addView(confirmCb)
         layout.addView(autoAdvanceCb)
-        layout.addView(autoReceiveCb)
-        layout.addView(TextView(this).apply {
-            text = "※ アプリを閉じている間も待機したいときは、ネットワーク画面でサーバーを手動起動してください（常時待機）。"
-            textSize = 12f
-            setPadding(dp(36), 0, 0, dp(6))
-        })
         layout.addView(receiveSoundCb)
         layout.addView(snsBadgeCb)
+
+        fun settingsSpinner(labels: List<String>, selectedIndex: Int): android.widget.Spinner {
+            val spinner = android.widget.Spinner(this)
+            val adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            spinner.adapter = adapter
+            spinner.setSelection(selectedIndex.coerceIn(0, labels.size - 1))
+            return spinner
+        }
+
+        layout.addView(TextView(this).apply {
+            text = "受信サーバー"
+            setPadding(0, dp(12), 0, dp(4))
+        })
+        val receiveModeSpinner = settingsSpinner(
+            listOf("自動待機（アプリを開いている間）", "常時待機（アプリを閉じても待機）", "手動起動（ネットワーク画面で起動／停止）"),
+            prefs.receiveMode
+        )
+        layout.addView(receiveModeSpinner)
+
         layout.addView(TextView(this).apply {
             text = "ゴミ箱の自動削除"
             setPadding(0, dp(12), 0, dp(4))
         })
-        val trashDayOptions = listOf(0 to "しない", 7 to "7日たったら", 30 to "30日たったら", 90 to "90日たったら")
-        trashDayOptions.forEach { (days, label) ->
-            val b = Button(this).apply {
-                text = (if (prefs.trashAutoDeleteDays == days) "● " else "○ ") + label
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setOnClickListener {
-                    prefs.trashAutoDeleteDays = days
-                    if (days > 0) runTrashAutoDelete()
-                    settingsDialog?.dismiss()
-                    showSettings()
-                }
-            }
-            layout.addView(b)
-        }
+        val trashDayValues = listOf(0, 7, 30, 90)
+        val trashSpinner = settingsSpinner(
+            listOf("しない", "7日たったら", "30日たったら", "90日たったら"),
+            trashDayValues.indexOf(prefs.trashAutoDeleteDays).coerceAtLeast(0)
+        )
+        layout.addView(trashSpinner)
+
         layout.addView(TextView(this).apply {
             text = "テーマ"
             setPadding(0, dp(12), 0, dp(4))
         })
-        val themeLabels = arrayOf("システムに合わせる", "ライト", "ダーク")
-        themeLabels.forEachIndexed { index, label ->
-            val b = Button(this).apply {
-                text = (if (prefs.themeMode == index) "● " else "○ ") + label
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setOnClickListener {
-                    prefs.themeMode = index
-                    applyTheme()
-                    recreate()
-                }
-            }
-            layout.addView(b)
-        }
+        val themeSpinner = settingsSpinner(
+            listOf("システムに合わせる", "ライト", "ダーク"),
+            prefs.themeMode
+        )
+        layout.addView(themeSpinner)
         settingsDialog = AlertDialog.Builder(this)
             .setTitle("設定（Narra Files v" + (try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }) + "）")
             .setView(layout)
@@ -3048,24 +3044,41 @@ class MainActivity : AppCompatActivity() {
                 prefs.dirsFirst = dirsFirstCb.isChecked
                 prefs.confirmDelete = confirmCb.isChecked
                 prefs.autoAdvance = autoAdvanceCb.isChecked
-                val wasAutoReceive = prefs.autoReceive
-                prefs.autoReceive = autoReceiveCb.isChecked
                 prefs.receiveSound = receiveSoundCb.isChecked
                 prefs.snsBadge = snsBadgeCb.isChecked
                 adapter.showOriginBadge = prefs.snsBadge
                 adapter.notifyDataSetChanged()
-                if (prefs.autoReceive) {
-                    // オフ→オンに切り替えたときだけ手動停止の抑制を解除する
-                    if (!wasAutoReceive) {
+                val oldMode = prefs.receiveMode
+                val newMode = receiveModeSpinner.selectedItemPosition
+                prefs.receiveMode = newMode
+                when (newMode) {
+                    0 -> {
+                        // 自動待機に切り替えたら手動停止の抑制を解除して開始する
+                        if (oldMode != 0) {
+                            FileServerService.autoSuppressed = false
+                            prefs.autoReceiveSuppressed = false
+                        }
+                        startAutoReceive()
+                    }
+                    1 -> {
+                        // 常時待機：手動起動として開始する（自動待機中なら切り替わる）
                         FileServerService.autoSuppressed = false
                         prefs.autoReceiveSuppressed = false
+                        startAutoReceive()
                     }
-                    startAutoReceive()
-                } else {
-                    // オフにしたら自動待機分はその場で止める（手動起動分は止めない）
-                    FileServerService.stopAutoIfIdle(this)
+                    else -> {
+                        // 手動起動：自動待機分は止める（起動中のサーバーはネットワーク画面で止められる）
+                        FileServerService.stopAutoIfIdle(this)
+                    }
                 }
+                prefs.trashAutoDeleteDays = trashDayValues[trashSpinner.selectedItemPosition]
                 runTrashAutoDelete(force = true) // 日数を変えた直後に反映する
+                val newTheme = themeSpinner.selectedItemPosition
+                if (newTheme != prefs.themeMode) {
+                    prefs.themeMode = newTheme
+                    applyTheme()
+                    recreate()
+                }
                 if (screen == Screen.BROWSE) reload()
             }
             .show()
@@ -3095,10 +3108,32 @@ class MainActivity : AppCompatActivity() {
         panelContent.removeAllViews()
 
         panelSectionTitle("ファイル送信・受信サーバー")
+        val receiveMode = prefs.receiveMode
         panelContent.addView(TextView(this).apply {
-            text = "アプリを開いている間は自動で受信待機します（設定でオフにできます）。近くのNarra Filesからは「送信」で、PCなどからはブラウザでファイルを送受信できます。受信したファイルは Download/NarraShare に保存されます。アプリを閉じている間も待機したいときは、下のボタンで手動起動してください。"
+            text = when (receiveMode) {
+                1 -> "常時待機中です。アプリを閉じていても、近くのNarra FilesやPCのブラウザからファイルを受け取れます。受信したファイルは Download/NarraShare に保存されます。待機の仕方は設定の「受信サーバー」で変えられます。"
+                2 -> "手動起動です。下のボタンでサーバーを起動すると、近くのNarra FilesやPCのブラウザからファイルを受け取れます。受信したファイルは Download/NarraShare に保存されます。待機の仕方は設定の「受信サーバー」で変えられます。"
+                else -> "自動待機中です。アプリを開いている間、近くのNarra FilesやPCのブラウザからファイルを受け取れます。受信したファイルは Download/NarraShare に保存されます。待機の仕方は設定の「受信サーバー」で変えられます。"
+            }
             textSize = 13f
         })
+
+        fun startServerManual() {
+            if (!hasStorageAccess()) {
+                toastLong("先にファイルへのアクセス許可が必要です")
+                requestStorageAccess()
+                return
+            }
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2001)
+            }
+            val intent = Intent(this@MainActivity, FileServerService::class.java)
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+            panelContent.postDelayed({ if (panelKind == "network") renderNetwork() }, 600)
+        }
+
         if (FileServerService.running) {
             panelContent.addView(TextView(this).apply {
                 text = "稼働中： ${FileServerService.url}\nPIN： ${FileServerService.pin}"
@@ -3110,59 +3145,71 @@ class MainActivity : AppCompatActivity() {
                 text = "QRコードを表示"
                 setOnClickListener { showServerQr() }
             })
-            row.addView(Button(this).apply {
-                text = "サーバーを停止"
-                setOnClickListener {
-                    // 手動停止したら、アプリを開き直すまで自動待機で勝手に再開しない
-                    FileServerService.autoSuppressed = true
-                    startService(Intent(this@MainActivity, FileServerService::class.java).setAction("STOP"))
-                    toastLong(if (prefs.autoReceive) "サーバーを停止しました。手動で起動するまで自動待機も止まります" else "サーバーを停止しました")
-                    panelContent.postDelayed({ if (panelKind == "network") renderNetwork() }, 400)
-                }
-            })
-            panelContent.addView(row)
-            if (FileServerService.autoStarted) {
-                // 自動待機中は「手動起動」ボタンが出ないため、閉じても待機を続ける切り替えを用意する
-                panelContent.addView(Button(this).apply {
-                    text = "アプリを閉じても待機を続ける"
+            if (receiveMode == 2) {
+                row.addView(Button(this).apply {
+                    text = "サーバーを停止"
                     setOnClickListener {
-                        val intent = Intent(this@MainActivity, FileServerService::class.java)
-                        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
-                        toastLong("手動待機に切り替えました。アプリを閉じても受信できます")
+                        startService(Intent(this@MainActivity, FileServerService::class.java).setAction("STOP"))
+                        toastLong("サーバーを停止しました")
                         panelContent.postDelayed({ if (panelKind == "network") renderNetwork() }, 400)
                     }
                 })
-            } else {
-                panelContent.addView(TextView(this).apply {
-                    text = "手動待機中：アプリを閉じても受信できます。止めるときは「サーバーを停止」を押してください。"
+            }
+            panelContent.addView(row)
+            when (receiveMode) {
+                0 -> {
+                    panelContent.addView(Button(this).apply {
+                        text = "常時待機に切り替える"
+                        setOnClickListener {
+                            prefs.receiveMode = 1
+                            startServerManual()
+                            toastLong("常時待機に切り替えました。アプリを閉じても受信できます")
+                        }
+                    })
+                    panelContent.addView(TextView(this).apply {
+                        text = "止めるときは通知の「停止」を押してください（設定で手動起動に変えることもできます）。"
+                        textSize = 13f
+                        setPadding(0, dp(4), 0, 0)
+                    })
+                }
+                1 -> panelContent.addView(TextView(this).apply {
+                    text = "常時待機中：アプリを閉じても受信できます。止めるときは通知の「停止」を押すか、設定の「受信サーバー」を変更してください。"
+                    textSize = 13f
+                    setPadding(0, dp(4), 0, 0)
+                })
+                else -> panelContent.addView(TextView(this).apply {
+                    text = "手動起動中：アプリを閉じても受信できます。止めるときは「サーバーを停止」を押してください。"
                     textSize = 13f
                     setPadding(0, dp(4), 0, 0)
                 })
             }
         } else {
-            panelContent.addView(TextView(this).apply {
-                text = "手動で起動すると、アプリを閉じても待機が続きます（常時待機）。止めるときは通知の「停止」か、起動後の「サーバーを停止」を押してください。"
-                textSize = 13f
-                setPadding(0, dp(4), 0, dp(4))
-            })
-            panelContent.addView(Button(this).apply {
-                text = "サーバーを起動（アプリを閉じても待機）"
-                setOnClickListener {
-                    if (!hasStorageAccess()) {
-                        toastLong("先にファイルへのアクセス許可が必要です")
-                        requestStorageAccess()
-                        return@setOnClickListener
-                    }
-                    if (Build.VERSION.SDK_INT >= 33 &&
-                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                    ) {
-                        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2001)
-                    }
-                    val intent = Intent(this@MainActivity, FileServerService::class.java)
-                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
-                    panelContent.postDelayed({ if (panelKind == "network") renderNetwork() }, 600)
+            when (receiveMode) {
+                0 -> {
+                    panelContent.addView(TextView(this).apply {
+                        text = "自動待機は停止中です（通知の「停止」で止めたため）。"
+                        textSize = 13f
+                        setPadding(0, dp(4), 0, dp(4))
+                    })
+                    panelContent.addView(Button(this).apply {
+                        text = "自動待機を再開する"
+                        setOnClickListener {
+                            FileServerService.autoSuppressed = false
+                            prefs.autoReceiveSuppressed = false
+                            startAutoReceive()
+                            panelContent.postDelayed({ if (panelKind == "network") renderNetwork() }, 600)
+                        }
+                    })
                 }
-            })
+                1 -> panelContent.addView(Button(this).apply {
+                    text = "常時待機を開始する"
+                    setOnClickListener { startServerManual() }
+                })
+                else -> panelContent.addView(Button(this).apply {
+                    text = "サーバーを起動"
+                    setOnClickListener { startServerManual() }
+                })
+            }
         }
         panelContent.addView(Button(this).apply {
             text = "ファイルを選んで近くの端末へ送信"
