@@ -2943,7 +2943,9 @@ class MainActivity : AppCompatActivity() {
                     Screen.BROWSE -> reload()
                     Screen.CATEGORY -> {
                         val detail = snsDetailPkg
-                        if (detail != null && categoryTitle.startsWith("SNS ›")) openSnsFiles(detail)
+                        // SNS詳細のタイトルはSNS名のみ（階層はパスバー表示）になったため、
+                        // タイトル文字列ではなく snsDetailPkg の有無で判定する
+                        if (detail != null) openSnsFiles(detail)
                         else if (categoryExts.isNotEmpty()) openCategory(categoryTitle, categoryExts)
                     }
                     else -> { }
@@ -2993,6 +2995,11 @@ class MainActivity : AppCompatActivity() {
         layout.addView(confirmCb)
         layout.addView(autoAdvanceCb)
         layout.addView(autoReceiveCb)
+        layout.addView(TextView(this).apply {
+            text = "※ アプリを閉じている間も待機したいときは、ネットワーク画面でサーバーを手動起動してください（常時待機）。"
+            textSize = 12f
+            setPadding(dp(36), 0, 0, dp(6))
+        })
         layout.addView(receiveSoundCb)
         layout.addView(snsBadgeCb)
         layout.addView(TextView(this).apply {
@@ -3133,8 +3140,13 @@ class MainActivity : AppCompatActivity() {
                 })
             }
         } else {
+            panelContent.addView(TextView(this).apply {
+                text = "手動で起動すると、アプリを閉じても待機が続きます（常時待機）。止めるときは通知の「停止」か、起動後の「サーバーを停止」を押してください。"
+                textSize = 13f
+                setPadding(0, dp(4), 0, dp(4))
+            })
             panelContent.addView(Button(this).apply {
-                text = "サーバーを起動"
+                text = "サーバーを起動（アプリを閉じても待機）"
                 setOnClickListener {
                     if (!hasStorageAccess()) {
                         toastLong("先にファイルへのアクセス許可が必要です")
@@ -3953,38 +3965,85 @@ class MainActivity : AppCompatActivity() {
             .setView(layout)
             .setNegativeButton("キャンセル", null)
             .create()
-        // 自分自身の端末は送信先に出さない（自分のIPで見つかったサービスを除外する）
-        val ownIps = mutableSetOf<String>()
-        try {
-            val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
-            while (interfaces.hasMoreElements()) {
-                val ni = interfaces.nextElement()
-                val addrs = ni.inetAddresses
-                while (addrs.hasMoreElements()) {
-                    addrs.nextElement().hostAddress?.let { ownIps.add(it) }
+        // 自分自身の端末は送信先に出さない。IPは解決のたびに取り直し、
+        // IPv6のゾーン表記（%wlan0等）やIPv4-mapped表記の違いでも自機と判定する
+        fun normalizeAddr(addr: java.net.InetAddress?): String? {
+            val raw = addr?.hostAddress ?: return null
+            return raw.substringBefore('%').removePrefix("::ffff:").lowercase()
+        }
+        fun isOwnAddress(addr: java.net.InetAddress?): Boolean {
+            val target = normalizeAddr(addr) ?: return false
+            return try {
+                val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
+                var own = false
+                while (interfaces.hasMoreElements() && !own) {
+                    val addrs = interfaces.nextElement().inetAddresses
+                    while (addrs.hasMoreElements()) {
+                        if (normalizeAddr(addrs.nextElement()) == target) { own = true; break }
+                    }
                 }
+                own
+            } catch (e: Exception) { false }
+        }
+        // NSDの名前解決は同時に複数走らせると失敗することがあるため、1件ずつ順に解決する
+        // （自機と相手が同時に見つかると、相手の解決が失敗して一覧に出ない場合があった）
+        val resolveQueue = java.util.ArrayDeque<NsdServiceInfo>()
+        val resolveRetried = mutableSetOf<String>()
+        val resolveLock = Any()
+        var resolving = false
+        fun pumpResolve() {
+            val next = synchronized(resolveLock) {
+                if (resolving) return
+                val n = resolveQueue.poll() ?: return
+                resolving = true
+                n
             }
-        } catch (e: Exception) { }
-        val discoveryListener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(type: String) { }
-            override fun onDiscoveryStopped(type: String) { }
-            override fun onServiceFound(service: NsdServiceInfo) {
-                nsd.resolveService(service, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(si: NsdServiceInfo, code: Int) { }
-                    override fun onServiceResolved(si: NsdServiceInfo) {
-                        val addr = si.host?.hostAddress
-                        if (addr != null && ownIps.contains(addr)) return // 自機は除外
+            nsd.resolveService(next, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(si: NsdServiceInfo, code: Int) {
+                    synchronized(resolveLock) {
+                        resolving = false
+                        // 別の解決と重なって失敗した場合は一度だけ並び直す
+                        if (code == NsdManager.FAILURE_ALREADY_ACTIVE && resolveRetried.add(si.serviceName)) {
+                            resolveQueue.addLast(si)
+                        }
+                    }
+                    pumpResolve()
+                }
+                override fun onServiceResolved(si: NsdServiceInfo) {
+                    synchronized(resolveLock) { resolving = false }
+                    if (!isOwnAddress(si.host)) {
                         runOnUiThread {
-                            if (found.none { it.serviceName == si.serviceName }) {
+                            // 同じ機種名の端末が複数あっても出るよう、名前ではなく接続先で重複判定する
+                            val key = "${si.host?.hostAddress}:${si.port}"
+                            if (found.none { "${it.host?.hostAddress}:${it.port}" == key }) {
                                 found.add(si)
                                 labels.add("${si.serviceName}  (${si.host?.hostAddress ?: ""})")
                                 adapter.notifyDataSetChanged()
                             }
                         }
                     }
-                })
+                    pumpResolve()
+                }
+            })
+        }
+        val discoveryListener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(type: String) { }
+            override fun onDiscoveryStopped(type: String) { }
+            override fun onServiceFound(service: NsdServiceInfo) {
+                synchronized(resolveLock) { resolveQueue.addLast(service) }
+                pumpResolve()
             }
-            override fun onServiceLost(service: NsdServiceInfo) { }
+            override fun onServiceLost(service: NsdServiceInfo) {
+                // 見つからなくなった端末は一覧からも消す（古い送信先をタップさせない）
+                runOnUiThread {
+                    val idx = found.indexOfFirst { it.serviceName == service.serviceName }
+                    if (idx >= 0) {
+                        found.removeAt(idx)
+                        labels.removeAt(idx)
+                        adapter.notifyDataSetChanged()
+                    }
+                }
+            }
             override fun onStartDiscoveryFailed(type: String, code: Int) { }
             override fun onStopDiscoveryFailed(type: String, code: Int) { }
         }

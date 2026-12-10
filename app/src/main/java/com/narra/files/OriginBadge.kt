@@ -91,13 +91,21 @@ object OriginBadge {
         val name = file.name
         val lower = name.lowercase()
         if (name.startsWith(".")) return true
+        // MediaStore経由ではフォルダ走査の除外（Databases/Backups等）が効かないため、
+        // パスの途中にある内部フォルダ名でも判定する
+        val segments = file.absolutePath.lowercase().split("/")
+        if (segments.any {
+                it == "databases" || it == "backups" || it == "backup" || it == ".thumbnails"
+            }) return true
         val ext = lower.substringAfterLast('.', "")
         if (ext.startsWith("crypt")) return true
-        if (ext == "db" || ext == "bak" || ext == "db-journal" || ext == "wal" || ext == "shm") return true
-        if (lower.contains(".db.") || lower.endsWith(".db")) return true
+        if (ext == "db" || ext == "bak" || ext == "db-journal" || ext == "wal" || ext == "shm" ||
+            ext == "tmp" || ext == "cache" || ext == "thumb" || ext == "part") return true
+        if (lower.contains(".db.") || lower.endsWith(".db") || lower.endsWith("-journal")) return true
         if (lower.startsWith("msgstore") || lower.startsWith("chatsettings") ||
             lower.startsWith("stickers_db") || lower.startsWith("offloaded-") ||
-            lower.startsWith("axolotl") || lower.startsWith("wa.db")) return true
+            lower.startsWith("axolotl") || lower.startsWith("wa.db") ||
+            lower.startsWith("backup_settings") || lower.startsWith("wa_backup")) return true
         return false
     }
 

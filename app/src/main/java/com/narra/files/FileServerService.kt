@@ -448,19 +448,25 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
                 val size = session.parameters["size$i"]?.firstOrNull()?.toLongOrNull() ?: 0L
                 "$decoded（${formatSize(size)}）"
             }
-            // 許可済みの受信が進行中なら上書きしない（上書きすると進行中の受信が
-            // 許可なし扱いになって失敗するため）。送信側はPIN送信に切り替わる。
-            if (FileServerService.pendingState == "accepted") {
-                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "busy")
+            // 許可待ち・許可済みの受信がある間は上書きしない（上書きすると先の送信側が
+            // 「none」扱いになって許可されず、進行中の受信も失敗するため）。
+            // 送信側はPIN送信に切り替わる。同時到着でも片方だけが通るよう直列化する。
+            val id = synchronized(FileServerService) {
+                FileServerService.expireStalePending()
+                if (FileServerService.pendingState == "waiting" ||
+                    FileServerService.pendingState == "accepted") {
+                    return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "busy")
+                }
+                val newId = java.util.UUID.randomUUID().toString()
+                FileServerService.pendingId = newId
+                FileServerService.pendingSender = sender
+                FileServerService.pendingFiles = names
+                FileServerService.pendingState = "waiting"
+                // 期限切れ判定の基準時刻を先に更新してから見張りを起こす
+                // （逆順だと、古い基準時刻で新しいリクエストが期限切れ扱いされうるため）
+                FileServerService.pendingSince = System.currentTimeMillis()
+                newId
             }
-            val id = java.util.UUID.randomUUID().toString()
-            FileServerService.pendingId = id
-            FileServerService.pendingSender = sender
-            FileServerService.pendingFiles = names
-            FileServerService.pendingState = "waiting"
-            // 期限切れ判定の基準時刻を先に更新してから見張りを起こす
-            // （逆順だと、古い基準時刻で新しいリクエストが期限切れ扱いされうるため）
-            FileServerService.pendingSince = System.currentTimeMillis()
             FileServerService.pokeWatcher()
             newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", id)
         } catch (e: Exception) {
