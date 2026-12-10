@@ -51,6 +51,11 @@ class Prefs(context: Context) {
         get() = sp.getLong("lastTrashPurgeAt", 0L)
         set(v) = sp.edit().putLong("lastTrashPurgeAt", v).apply()
 
+    // SNS由来バッジをアイコン右上に表示するか
+    var snsBadge: Boolean
+        get() = sp.getBoolean("snsBadge", true)
+        set(v) = sp.edit().putBoolean("snsBadge", v).apply()
+
     var themeMode: Int // 0=システム 1=ライト 2=ダーク
         get() = sp.getInt("themeMode", 0)
         set(v) = sp.edit().putInt("themeMode", v).apply()

@@ -395,6 +395,7 @@ class MainActivity : AppCompatActivity() {
             onClick = { onItemClick(it) },
             onLongClick = { onItemLongClick(it) }
         )
+        adapter.showOriginBadge = prefs.snsBadge
         recycler.adapter = adapter
         applyLayoutManager()
         content.addView(recycler, FrameLayout.LayoutParams(-1, -1))
@@ -2705,12 +2706,17 @@ class MainActivity : AppCompatActivity() {
             text = "送受信が完了したときに通知音を鳴らす"
             isChecked = prefs.receiveSound
         }
+        val snsBadgeCb = CheckBox(this).apply {
+            text = "SNSから保存されたファイルに由来バッジを表示する"
+            isChecked = prefs.snsBadge
+        }
         layout.addView(hiddenCb)
         layout.addView(dirsFirstCb)
         layout.addView(confirmCb)
         layout.addView(autoAdvanceCb)
         layout.addView(autoReceiveCb)
         layout.addView(receiveSoundCb)
+        layout.addView(snsBadgeCb)
         layout.addView(TextView(this).apply {
             text = "ゴミ箱の自動削除"
             setPadding(0, dp(12), 0, dp(4))
@@ -2760,6 +2766,9 @@ class MainActivity : AppCompatActivity() {
                 val wasAutoReceive = prefs.autoReceive
                 prefs.autoReceive = autoReceiveCb.isChecked
                 prefs.receiveSound = receiveSoundCb.isChecked
+                prefs.snsBadge = snsBadgeCb.isChecked
+                adapter.showOriginBadge = prefs.snsBadge
+                adapter.notifyDataSetChanged()
                 if (prefs.autoReceive) {
                     // オフ→オンに切り替えたときだけ手動停止の抑制を解除する
                     if (!wasAutoReceive) FileServerService.autoSuppressed = false

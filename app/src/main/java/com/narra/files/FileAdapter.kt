@@ -25,6 +25,7 @@ class FileAdapter(
     private val onLongClick: (File) -> Unit
 ) : RecyclerView.Adapter<FileAdapter.Holder>() {
 
+    var showOriginBadge: Boolean = true
     var items: List<File> = emptyList()
     var selected: Set<String> = emptySet()
     var gridMode: Boolean = false
@@ -50,6 +51,7 @@ class FileAdapter(
         lateinit var tileText: TextView
         lateinit var thumb: ImageView
         lateinit var check: TextView
+        lateinit var badge: ImageView
         lateinit var name: TextView
         lateinit var sub: TextView
     }
@@ -88,8 +90,15 @@ class FileAdapter(
                 setColor(0xFF1565C0.toInt())
             }
         }
+        val badge = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+        }
         tile.addView(icon, FrameLayout.LayoutParams(-1, -1))
         tile.addView(thumb, FrameLayout.LayoutParams(-1, -1))
+        val badgeLp = FrameLayout.LayoutParams(dp(20), dp(20))
+        badgeLp.gravity = Gravity.TOP or Gravity.END
+        tile.addView(badge, badgeLp)
         val textLp = FrameLayout.LayoutParams(-1, -2)
         textLp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         tile.addView(tileText, textLp)
@@ -146,6 +155,7 @@ class FileAdapter(
         holder.tileText = tileText
         holder.thumb = thumb
         holder.check = check
+        holder.badge = badge
         holder.name = name
         holder.sub = sub
         return holder
@@ -184,6 +194,24 @@ class FileAdapter(
         holder.thumb.tag = file.absolutePath
         if (file.isFile && (Util.isImage(file) || Util.isVideo(file) || Util.extOf(file) == "apk")) {
             loadThumb(file, holder)
+        }
+        // 由来SNSのバッジ（右上）
+        holder.badge.visibility = View.GONE
+        holder.badge.setImageBitmap(null)
+        if (showOriginBadge && file.isFile) {
+            val ctx = holder.itemView.context
+            thumbPool.execute {
+                val pkg = OriginBadge.resolve(ctx, file)
+                val bmp = pkg?.let { OriginBadge.badgeBitmap(ctx, it) }
+                if (bmp != null) {
+                    mainHandler.post {
+                        if (holder.thumb.tag == file.absolutePath) {
+                            holder.badge.setImageBitmap(bmp)
+                            holder.badge.visibility = View.VISIBLE
+                        }
+                    }
+                }
+            }
         }
 
         holder.root.setOnClickListener { onClick(file) }
