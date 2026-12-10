@@ -4014,6 +4014,15 @@ class MainActivity : AppCompatActivity() {
                     res.body?.string()?.trim() ?: ""
                 }
                 if (id.isEmpty() || id == "error") throw IllegalStateException("リクエストに失敗しました")
+                if (id == "busy") {
+                    // 相手は別の受信が進行中。許可待ちはせずPIN送信に切り替える
+                    runOnUiThread {
+                        dialog.dismiss()
+                        toastLong("相手は受信中です。PINでの送信に切り替えます")
+                        askPinAndSend(host, port, files)
+                    }
+                    return@execute
+                }
                 var state = "waiting"
                 val deadline = System.currentTimeMillis() + 90_000
                 while (System.currentTimeMillis() < deadline) {

@@ -77,12 +77,14 @@ class FileServerService : Service() {
             if (pendingState == "waiting") {
                 pendingState = "accepted"
                 pendingSince = System.currentTimeMillis()
+                pokeWatcher()
             }
         }
         fun rejectPending() {
             if (pendingState == "waiting") {
                 pendingState = "rejected"
                 pendingSince = System.currentTimeMillis()
+                pokeWatcher()
             }
         }
         fun clearPending() {
@@ -114,8 +116,12 @@ class FileServerService : Service() {
             // 自動待機のままアプリが背面にいて、受信も許可待ちも無ければ止める。
             // 許可済みアップロード中に背面へ回った場合も、受信完了後にここで止まる
             // （従来は誰も止めず、サーバーが稼働し続けていた）。
-            if (autoStarted && !appForeground && !uploading &&
-                pendingState != "accepted" && pendingState != "waiting"
+            // 設定で自動待機をオフにした場合も、受信が一段落したら前面でも止める
+            // （オフにした瞬間に受信中だと止められず、その後も稼働し続けていたため）。
+            val autoOff = !Prefs(this@FileServerService).autoReceive
+            if (autoStarted && !uploading &&
+                pendingState != "accepted" && pendingState != "waiting" &&
+                (!appForeground || autoOff)
             ) {
                 stopSelf()
                 return
@@ -442,13 +448,20 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
                 val size = session.parameters["size$i"]?.firstOrNull()?.toLongOrNull() ?: 0L
                 "$decoded（${formatSize(size)}）"
             }
+            // 許可済みの受信が進行中なら上書きしない（上書きすると進行中の受信が
+            // 許可なし扱いになって失敗するため）。送信側はPIN送信に切り替わる。
+            if (FileServerService.pendingState == "accepted") {
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "busy")
+            }
             val id = java.util.UUID.randomUUID().toString()
             FileServerService.pendingId = id
             FileServerService.pendingSender = sender
             FileServerService.pendingFiles = names
             FileServerService.pendingState = "waiting"
-            FileServerService.pokeWatcher()
+            // 期限切れ判定の基準時刻を先に更新してから見張りを起こす
+            // （逆順だと、古い基準時刻で新しいリクエストが期限切れ扱いされうるため）
             FileServerService.pendingSince = System.currentTimeMillis()
+            FileServerService.pokeWatcher()
             newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", id)
         } catch (e: Exception) {
             newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "text/plain; charset=utf-8", "error")
