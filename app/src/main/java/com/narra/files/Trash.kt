@@ -155,6 +155,17 @@ object Trash {
         return false
     }
 
+    // 入れてから days 日たった項目を完全に削除する。削除した件数を返す。
+    fun purgeOlderThan(context: Context, days: Int): Int {
+        if (days <= 0) return 0
+        val cutoff = System.currentTimeMillis() - days.toLong() * 24L * 60L * 60L * 1000L
+        var count = 0
+        entries(context).forEach { entry ->
+            if (entry.deletedAt in 1..cutoff && deletePermanently(context, entry)) count++
+        }
+        return count
+    }
+
     fun emptyTrash(context: Context): Int {
         var count = 0
         entries(context).forEach { if (deletePermanently(context, it)) count++ }

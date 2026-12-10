@@ -41,6 +41,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("receiveSound", true)
         set(v) = sp.edit().putBoolean("receiveSound", v).apply()
 
+    // ゴミ箱の自動削除（入れてからこの日数がたったら完全削除。0=しない）
+    var trashAutoDeleteDays: Int
+        get() = sp.getInt("trashAutoDeleteDays", 30)
+        set(v) = sp.edit().putInt("trashAutoDeleteDays", v).apply()
+
     var themeMode: Int // 0=システム 1=ライト 2=ダーク
         get() = sp.getInt("themeMode", 0)
         set(v) = sp.edit().putInt("themeMode", v).apply()

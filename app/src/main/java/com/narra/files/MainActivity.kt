@@ -225,6 +225,7 @@ class MainActivity : AppCompatActivity() {
         handleOpenDirExtra(intent)
         pendingWatchHandler.removeCallbacks(pendingWatch)
         pendingWatchHandler.post(pendingWatch)
+        runTrashAutoDelete()
         when (screen) {
             Screen.BROWSE -> reload()
             Screen.HOME -> buildHome()
@@ -2361,6 +2362,20 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- ゴミ箱 ----------
 
+    private fun runTrashAutoDelete() {
+        val days = prefs.trashAutoDeleteDays
+        if (days <= 0) return
+        workPool.execute {
+            val count = Trash.purgeOlderThan(this, days)
+            if (count > 0) {
+                runOnUiThread {
+                    toastLong("ゴミ箱の古い項目を $count 件、自動で完全に削除しました")
+                    if (screen == Screen.TRASH) reloadTrash()
+                }
+            }
+        }
+    }
+
     private fun showTrash() {
         screen = Screen.TRASH
         currentDir = null
@@ -2613,6 +2628,23 @@ class MainActivity : AppCompatActivity() {
         layout.addView(autoAdvanceCb)
         layout.addView(autoReceiveCb)
         layout.addView(receiveSoundCb)
+        layout.addView(TextView(this).apply {
+            text = "ゴミ箱の自動削除"
+            setPadding(0, dp(12), 0, dp(4))
+        })
+        val trashDayOptions = listOf(0 to "しない", 7 to "7日たったら", 30 to "30日たったら", 90 to "90日たったら")
+        trashDayOptions.forEach { (days, label) ->
+            val b = Button(this).apply {
+                text = (if (prefs.trashAutoDeleteDays == days) "● " else "○ ") + label
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setOnClickListener {
+                    prefs.trashAutoDeleteDays = days
+                    if (days > 0) runTrashAutoDelete()
+                    showSettings()
+                }
+            }
+            layout.addView(b)
+        }
         layout.addView(TextView(this).apply {
             text = "テーマ"
             setPadding(0, dp(12), 0, dp(4))
