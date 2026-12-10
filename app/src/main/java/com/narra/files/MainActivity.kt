@@ -1461,10 +1461,33 @@ class MainActivity : AppCompatActivity() {
         prefs.snsDetail = pkg ?: ""
     }
 
+    // フォルダ表示と同じ階層バー（SNS › LINE のように現在地を示す）
+    private fun buildSnsPathBar(pkg: String?) {
+        pathBar.removeAllViews()
+        pathBar.addView(Button(this).apply {
+            text = "SNS"
+            textSize = 12f
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            setOnClickListener { showSnsList() }
+        })
+        if (pkg != null) {
+            pathBar.addView(TextView(this).apply { text = " › " })
+            pathBar.addView(Button(this).apply {
+                text = OriginBadge.snsName(pkg)
+                textSize = 12f
+                setPadding(dp(6), dp(2), dp(6), dp(2))
+                setOnClickListener { openSnsFiles(pkg) }
+            })
+        }
+        pathScroll.visibility = View.VISIBLE
+        pathScroll.post { pathScroll.fullScroll(View.FOCUS_RIGHT) }
+    }
+
     private fun showSnsList() {
         setSnsDetail(null)
         panelKind = "sns"
         showPanel("SNS")
+        buildSnsPathBar(null)
         panelContent.removeAllViews()
         panelContent.addView(TextView(this).apply {
             text = "SNSごとに、保存されたファイルをまとめて見られます。"
@@ -1538,7 +1561,7 @@ class MainActivity : AppCompatActivity() {
         }
         screen = Screen.CATEGORY
         currentDir = null
-        categoryTitle = "SNS › " + OriginBadge.snsName(pkg)
+        categoryTitle = OriginBadge.snsName(pkg)
         categoryExts = emptySet()
         val gen = ++categoryGen
         clearSelectionInternal()
@@ -1546,7 +1569,7 @@ class MainActivity : AppCompatActivity() {
         homeView.visibility = View.GONE
         panelView.visibility = View.GONE
         recycler.visibility = View.VISIBLE
-        pathScroll.visibility = View.GONE
+        buildSnsPathBar(pkg)
         fun render(filesIn: List<File>) {
             val files = sorted(filesIn.filter { it.exists() })
             titleView.text = "$categoryTitle（${files.size}件）"
