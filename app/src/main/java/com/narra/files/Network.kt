@@ -549,7 +549,8 @@ object LanDiscovery {
             files.map { it.name.trimEnd('/') }
                 .filter { it.isNotEmpty() && !it.endsWith("$") }
                 .sorted()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // ライブラリ側のError（クラス不足等）でもアプリを落とさない
             null
         }
     }
