@@ -50,7 +50,13 @@ object Trash {
                 if (f.absolutePath !in known) {
                     // フォルダのサイズ計算は重いので走査時は行わない（-1 = 不明）
                     val sz = if (f.isFile) f.length() else -1L
-                    out.add(TrashEntry(f.absolutePath, "", f.lastModified(), sz))
+                    // ゴミ箱へ入れた時刻はファイル名の先頭（<時刻>_<名前>）から読む。
+                    // lastModifiedは元のファイルの更新時刻のまま残ることがあり、
+                    // それで自動削除を判定すると、入れたばかりの古いファイルまで消えてしまう。
+                    val stamp = f.name.substringBefore("_").toLongOrNull()
+                    val now = System.currentTimeMillis()
+                    val deletedAt = if (stamp != null && stamp in 1_000_000_000_000L..(now + 86_400_000L)) stamp else f.lastModified()
+                    out.add(TrashEntry(f.absolutePath, "", deletedAt, sz))
                 }
             }
         }

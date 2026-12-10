@@ -36,6 +36,33 @@ class FileServerService : Service() {
         @Volatile var lastReceivedAt: Long = 0L
         // アプリ表示中の自動起動かどうか（手動起動のときはアプリを閉じても止めない）
         @Volatile var autoStarted: Boolean = false
+        // アプリ全体（ビューア等を含む）が前面にあるか。MainActivityのライフサイクル監視が更新する
+        @Volatile var appForeground: Boolean = false
+        // アップロード本文の受信中かどうか（受信中に自動停止しないため）
+        @Volatile var uploading: Boolean = false
+        // 手動で停止したら、アプリを開き直すまで自動待機を再開しない
+        @Volatile var autoSuppressed: Boolean = false
+
+        // 自動受信待機を開始する（設定オン・未起動・手動停止中でないときだけ）
+        fun ensureAutoStarted(context: android.content.Context) {
+            if (running || autoSuppressed) return
+            if (!Prefs(context).autoReceive) return
+            try {
+                val intent = Intent(context, FileServerService::class.java).putExtra("AUTO", true)
+                if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
+            } catch (e: Exception) { }
+        }
+
+        // 自動起動分だけを止める。許可待ち・受信中・アップロード中は止めない
+        // （止めると送信側がPINに切り替えてもサーバー自体が無くて届かないため）。
+        // 止めなかった分は、受信が終わってアプリが背面のままなら watch が止める。
+        fun stopAutoIfIdle(context: android.content.Context) {
+            if (!running || !autoStarted) return
+            if (uploading || pendingState == "accepted" || pendingState == "waiting") return
+            try {
+                context.stopService(Intent(context, FileServerService::class.java))
+            } catch (e: Exception) { }
+        }
 
         fun acceptPending() {
             if (pendingState == "waiting") {
@@ -75,6 +102,15 @@ class FileServerService : Service() {
     private val watchRunnable = object : Runnable {
         override fun run() {
             expireStalePending()
+            // 自動待機のままアプリが背面にいて、受信も許可待ちも無ければ止める。
+            // 許可済みアップロード中に背面へ回った場合も、受信完了後にここで止まる
+            // （従来は誰も止めず、サーバーが稼働し続けていた）。
+            if (autoStarted && !appForeground && !uploading &&
+                pendingState != "accepted" && pendingState != "waiting"
+            ) {
+                stopSelf()
+                return
+            }
             if (lastReceivedAt != lastWatchedReceivedAt) {
                 lastWatchedReceivedAt = lastReceivedAt
                 if (lastReceivedCount > 0) notifyReceived()
@@ -149,6 +185,8 @@ class FileServerService : Service() {
                 .setContentIntent(openIntent)
                 .setAutoCancel(true)
                 .build()
+            // 同じIDへの上書き通知では音が鳴らないことがあるため、一度消してから出す
+            manager.cancel(2003)
             manager.notify(2003, notification)
         } catch (e: Exception) { }
     }
@@ -165,8 +203,10 @@ class FileServerService : Service() {
         val auto = intent?.getBooleanExtra("AUTO", false) ?: false
         // 手動起動が優先。自動起動は、手動で起動済みのときは上書きしない
         if (!running || !auto) autoStarted = auto
+        if (!auto) autoSuppressed = false // 手動起動は手動停止の抑制を解除する
         startServer()
-        return START_STICKY
+        // 自動待機はシステムに殺されても勝手に復活させない（背面で稼働し続けるため）
+        return if (autoStarted) START_NOT_STICKY else START_STICKY
     }
 
     override fun onDestroy() {
@@ -387,6 +427,7 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
 
     private fun handleUpload(session: IHTTPSession): Response {
         val tempFiles = HashMap<String, String>()
+        FileServerService.uploading = true
         return try {
             session.parseBody(tempFiles)
             val givenPin = session.parameters["pin"]?.firstOrNull() ?: ""
@@ -438,6 +479,8 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
                 Response.Status.INTERNAL_ERROR, "text/html; charset=utf-8",
                 mainPage("受け取りに失敗しました: ${e.message}")
             )
+        } finally {
+            FileServerService.uploading = false
         }
     }
 

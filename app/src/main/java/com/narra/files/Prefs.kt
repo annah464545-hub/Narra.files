@@ -46,6 +46,11 @@ class Prefs(context: Context) {
         get() = sp.getInt("trashAutoDeleteDays", 30)
         set(v) = sp.edit().putInt("trashAutoDeleteDays", v).apply()
 
+    // ゴミ箱の自動削除を最後に実行した時刻（画面に戻るたびに走査しないための間引き）
+    var lastTrashPurgeAt: Long
+        get() = sp.getLong("lastTrashPurgeAt", 0L)
+        set(v) = sp.edit().putLong("lastTrashPurgeAt", v).apply()
+
     var themeMode: Int // 0=システム 1=ライト 2=ダーク
         get() = sp.getInt("themeMode", 0)
         set(v) = sp.edit().putInt("themeMode", v).apply()

@@ -72,6 +72,41 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val NETWORK_TAB = "@network"
+
+        // アプリ全体の前面/背面を数える監視（ビューアやエディタを開いても自動待機を止めないため）。
+        // MainActivity単体のonStopで止めると、画像ビューア等を開いただけで受信待機が落ちていた。
+        private var lifecycleRegistered = false
+        // 数ではなく集合で持つ（監視登録より前に始まった画面の停止で数がずれないように）
+        private val startedActivities = mutableSetOf<android.app.Activity>()
+        private val lifecycleCallbacks = object : android.app.Application.ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: android.app.Activity) {
+                val wasEmpty = startedActivities.isEmpty()
+                startedActivities.add(activity)
+                if (wasEmpty) {
+                    FileServerService.appForeground = true
+                    FileServerService.ensureAutoStarted(activity)
+                }
+            }
+            override fun onActivityStopped(activity: android.app.Activity) {
+                startedActivities.remove(activity)
+                if (startedActivities.isEmpty()) {
+                    FileServerService.appForeground = false
+                    FileServerService.stopAutoIfIdle(activity)
+                }
+            }
+            override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: Bundle?) { }
+            override fun onActivityResumed(activity: android.app.Activity) { }
+            override fun onActivityPaused(activity: android.app.Activity) { }
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: Bundle) { }
+            override fun onActivityDestroyed(activity: android.app.Activity) { startedActivities.remove(activity) }
+        }
+
+        private fun registerLifecycleWatcher(activity: android.app.Activity) {
+            if (lifecycleRegistered) return
+            lifecycleRegistered = true
+            (activity.applicationContext as android.app.Application)
+                .registerActivityLifecycleCallbacks(lifecycleCallbacks)
+        }
     }
     private var appsFilterRender: ((String) -> Unit)? = null
     private var remoteClient: RemoteClient? = null
@@ -149,6 +184,7 @@ class MainActivity : AppCompatActivity() {
     private fun toastLong(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        registerLifecycleWatcher(this)
         prefs = Prefs(this)
         applyTheme()
         super.onCreate(savedInstanceState)
@@ -179,24 +215,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startAutoReceive() {
-        if (!prefs.autoReceive || FileServerService.running) return
+        if (!prefs.autoReceive || FileServerService.running || FileServerService.autoSuppressed) return
         try {
             if (android.os.Build.VERSION.SDK_INT >= 33 &&
                 checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
             ) {
                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 2001)
             }
-            val intent = Intent(this, FileServerService::class.java).putExtra("AUTO", true)
-            if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
         } catch (e: Exception) { }
-    }
-
-    private fun stopAutoReceive() {
-        if (!FileServerService.running || !FileServerService.autoStarted) return
-        if (FileServerService.pendingState == "accepted") return
-        try {
-            startService(Intent(this, FileServerService::class.java).setAction("STOP"))
-        } catch (e: Exception) { }
+        FileServerService.ensureAutoStarted(this)
     }
 
     private fun openDirInTab(dir: File) {
@@ -215,6 +242,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleOpenDirExtra(intent: Intent?) {
         val path = intent?.getStringExtra("open_dir") ?: return
+        // 一度開いたら消す（消さないと、画面に戻るたびに保存先フォルダへ引き戻される）
+        intent.removeExtra("open_dir")
         val dir = File(path)
         if (dir.isDirectory) openDirInTab(dir)
     }
@@ -252,10 +281,8 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
-    override fun onStop() {
-        if (!isChangingConfigurations) stopAutoReceive()
-        super.onStop()
-    }
+    // 自動待機の停止はアプリ全体の背面化で判断する（lifecycleCallbacks）。
+    // ここで止めるとビューア等を開いただけで受信待機が落ちるため、onStopでは止めない。
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -2362,9 +2389,13 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- ゴミ箱 ----------
 
-    private fun runTrashAutoDelete() {
+    private fun runTrashAutoDelete(force: Boolean = false) {
         val days = prefs.trashAutoDeleteDays
         if (days <= 0) return
+        // 画面に戻るたびにゴミ箱を走査しないよう、1時間に1回まで（設定変更時はforceで即実行）
+        val now = System.currentTimeMillis()
+        if (!force && now - prefs.lastTrashPurgeAt < 60L * 60L * 1000L) return
+        prefs.lastTrashPurgeAt = now
         workPool.execute {
             val count = Trash.purgeOlderThan(this, days)
             if (count > 0) {
@@ -2676,9 +2707,18 @@ class MainActivity : AppCompatActivity() {
                 prefs.dirsFirst = dirsFirstCb.isChecked
                 prefs.confirmDelete = confirmCb.isChecked
                 prefs.autoAdvance = autoAdvanceCb.isChecked
+                val wasAutoReceive = prefs.autoReceive
                 prefs.autoReceive = autoReceiveCb.isChecked
                 prefs.receiveSound = receiveSoundCb.isChecked
-                if (prefs.autoReceive) startAutoReceive()
+                if (prefs.autoReceive) {
+                    // オフ→オンに切り替えたときだけ手動停止の抑制を解除する
+                    if (!wasAutoReceive) FileServerService.autoSuppressed = false
+                    startAutoReceive()
+                } else {
+                    // オフにしたら自動待機分はその場で止める（手動起動分は止めない）
+                    FileServerService.stopAutoIfIdle(this)
+                }
+                runTrashAutoDelete(force = true) // 日数を変えた直後に反映する
                 if (screen == Screen.BROWSE) reload()
             }
             .show()
@@ -2726,12 +2766,32 @@ class MainActivity : AppCompatActivity() {
             row.addView(Button(this).apply {
                 text = "サーバーを停止"
                 setOnClickListener {
+                    // 手動停止したら、アプリを開き直すまで自動待機で勝手に再開しない
+                    FileServerService.autoSuppressed = true
                     startService(Intent(this@MainActivity, FileServerService::class.java).setAction("STOP"))
-                    toast("サーバーを停止しました")
+                    toastLong(if (prefs.autoReceive) "サーバーを停止しました。アプリを開き直すまで自動待機も止まります" else "サーバーを停止しました")
                     panelContent.postDelayed({ if (panelKind == "network") renderNetwork() }, 400)
                 }
             })
             panelContent.addView(row)
+            if (FileServerService.autoStarted) {
+                // 自動待機中は「手動起動」ボタンが出ないため、閉じても待機を続ける切り替えを用意する
+                panelContent.addView(Button(this).apply {
+                    text = "アプリを閉じても待機を続ける"
+                    setOnClickListener {
+                        val intent = Intent(this@MainActivity, FileServerService::class.java)
+                        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+                        toastLong("手動待機に切り替えました。アプリを閉じても受信できます")
+                        panelContent.postDelayed({ if (panelKind == "network") renderNetwork() }, 400)
+                    }
+                })
+            } else {
+                panelContent.addView(TextView(this).apply {
+                    text = "手動待機中：アプリを閉じても受信できます。止めるときは「サーバーを停止」を押してください。"
+                    textSize = 13f
+                    setPadding(0, dp(4), 0, 0)
+                })
+            }
         } else {
             panelContent.addView(Button(this).apply {
                 text = "サーバーを起動"
@@ -3673,13 +3733,22 @@ class MainActivity : AppCompatActivity() {
             if (!sound) channel.setSound(null, null)
             manager.createNotificationChannel(channel)
             val namesText = files.joinToString("、") { it.name }
+            val openIntent = android.app.PendingIntent.getActivity(
+                this, 4,
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
             val notification = android.app.Notification.Builder(this, channelId)
                 .setContentTitle("${files.size} 件を送信しました")
                 .setContentText(namesText)
                 .setStyle(android.app.Notification.BigTextStyle().bigText(namesText))
                 .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+                .setContentIntent(openIntent)
                 .setAutoCancel(true)
                 .build()
+            // 同じIDへの上書き通知では音が鳴らないことがあるため、一度消してから出す
+            manager.cancel(2004)
             manager.notify(2004, notification)
         } catch (e: Exception) { }
     }
