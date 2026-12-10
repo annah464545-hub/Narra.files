@@ -65,6 +65,14 @@ class FileServerService : Service() {
             } catch (e: Exception) { }
         }
 
+        // サーバー側で状態が変わったときに、見張りをすぐ起こすための通知口
+        // （定期確認の間隔を長くしても、通知の遅れが出ないようにするため）
+        @Volatile var eventListener: (() -> Unit)? = null
+
+        fun pokeWatcher() {
+            try { eventListener?.invoke() } catch (e: Exception) { }
+        }
+
         fun acceptPending() {
             if (pendingState == "waiting") {
                 pendingState = "accepted"
@@ -121,7 +129,15 @@ class FileServerService : Service() {
                 if (state == "waiting") notifyPendingRequest() else cancelPendingNotification()
                 lastWatchedState = state
             }
-            watchHandler.postDelayed(this, 1000)
+            // 電池節約：何も起きていないときは確認間隔を長くする。
+            // 状態変化は pokeWatcher で即座に起こされるため、通知が遅れることはない。
+            val busy = uploading || pendingState == "waiting" || pendingState == "accepted"
+            val delay = when {
+                busy -> 1000L
+                appForeground -> 5000L
+                else -> 15000L
+            }
+            watchHandler.postDelayed(this, delay)
         }
     }
 
@@ -238,6 +254,10 @@ class FileServerService : Service() {
             return
         }
         registerNsd()
+        eventListener = {
+            watchHandler.removeCallbacks(watchRunnable)
+            watchHandler.post(watchRunnable)
+        }
         startForeground(1001, buildNotification())
         lastWatchedState = pendingState
         lastWatchedReceivedAt = lastReceivedAt
@@ -245,6 +265,7 @@ class FileServerService : Service() {
     }
 
     private fun stopServer() {
+        eventListener = null
         watchHandler.removeCallbacks(watchRunnable)
         cancelPendingNotification()
         clearPending()
@@ -426,6 +447,7 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
             FileServerService.pendingSender = sender
             FileServerService.pendingFiles = names
             FileServerService.pendingState = "waiting"
+            FileServerService.pokeWatcher()
             FileServerService.pendingSince = System.currentTimeMillis()
             newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", id)
         } catch (e: Exception) {
@@ -474,6 +496,7 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
                 FileServerService.lastReceivedCount = saved
                 FileServerService.lastReceivedNames = savedNames.toList()
                 FileServerService.lastReceivedAt = System.currentTimeMillis()
+                FileServerService.pokeWatcher()
             }
             if (approved) {
                 FileServerService.clearPending()
