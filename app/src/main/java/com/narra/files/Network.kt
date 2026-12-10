@@ -447,26 +447,81 @@ data class FoundService(
 
 object LanDiscovery {
 
-    fun localSubnet(): Pair<String, String>? {
+    fun localSubnet(): Pair<String, String>? = localSubnets().firstOrNull()
+
+    // Wi-Fi等のLAN側インターフェースを優先し、VPN(tun/ppp)やモバイル回線は後回しにする。
+    // VPNが有効だと先頭のIPv4がVPN側になり、Wi-Fi側のネットワークを検索できないことがある。
+    fun localSubnets(): List<Pair<String, String>> {
+        val candidates = mutableListOf<Triple<Int, String, String>>()
         try {
             val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
             while (interfaces.hasMoreElements()) {
                 val ni = interfaces.nextElement()
                 if (!ni.isUp || ni.isLoopback) continue
+                val name = ni.name.lowercase()
+                val priority = when {
+                    name.startsWith("wlan") || name.startsWith("eth") || name.startsWith("ap") -> 0
+                    name.startsWith("tun") || name.startsWith("ppp") -> 3
+                    name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp") -> 4
+                    else -> 1
+                }
                 for (addr in ni.interfaceAddresses) {
                     val inet = addr.address
-                    if (inet is java.net.Inet4Address && !inet.isLoopbackAddress) {
+                    if (inet is java.net.Inet4Address && !inet.isLoopbackAddress && inet.isSiteLocalAddress) {
                         val ip = inet.hostAddress ?: continue
                         val prefix = ip.substringBeforeLast('.')
-                        return ip to prefix
+                        candidates.add(Triple(priority, ip, prefix))
                     }
                 }
             }
         } catch (e: Exception) { }
-        return null
+        return candidates.sortedBy { it.first }
+            .map { it.second to it.third }
+            .distinctBy { it.second }
+            .take(3)
     }
 
-    private fun portOpen(ip: String, port: Int, timeoutMs: Int = 250): Boolean {
+    // NetBIOSのブロードキャストに応答する端末を集める（ES等が使う発見方法）。
+    // TCPポートが遅い/閉じていても、共有を持つ端末を見つけられることがある。
+    private fun netbiosDiscover(prefix: String): Set<String> {
+        val found = mutableSetOf<String>()
+        var socket: java.net.DatagramSocket? = null
+        try {
+            // NBSTAT query for "*" (wildcard name)
+            val packet = byteArrayOf(
+                0x82.toByte(), 0x28, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x20,
+                0x43, 0x4B, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41,
+                0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41,
+                0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41,
+                0x41, 0x41, 0x00, 0x00, 0x21, 0x00, 0x01
+            )
+            socket = java.net.DatagramSocket()
+            socket.broadcast = true
+            socket.soTimeout = 300
+            for (dest in listOf("$prefix.255", "255.255.255.255")) {
+                try {
+                    val addr = java.net.InetAddress.getByName(dest)
+                    socket.send(java.net.DatagramPacket(packet, packet.size, addr, 137))
+                } catch (e: Exception) { }
+            }
+            val buf = ByteArray(1024)
+            val deadline = System.currentTimeMillis() + 1800
+            while (System.currentTimeMillis() < deadline) {
+                try {
+                    val dp = java.net.DatagramPacket(buf, buf.size)
+                    socket.receive(dp)
+                    val ip = dp.address?.hostAddress
+                    if (ip != null && ip.startsWith("$prefix.")) found.add(ip)
+                } catch (e: java.net.SocketTimeoutException) { }
+            }
+        } catch (e: Exception) { } finally {
+            try { socket?.close() } catch (e: Exception) { }
+        }
+        return found
+    }
+
+    private fun portOpen(ip: String, port: Int, timeoutMs: Int = 700): Boolean {
         return try {
             java.net.Socket().use { s ->
                 s.connect(java.net.InetSocketAddress(ip, port), timeoutMs)
@@ -524,16 +579,22 @@ object LanDiscovery {
     }
 
     fun scan(progress: (String) -> Unit): List<FoundService> {
-        val (ownIp, prefix) = localSubnet() ?: return emptyList()
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(48)
+        val subnets = localSubnets()
+        if (subnets.isEmpty()) return emptyList()
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(64)
         val results = java.util.Collections.synchronizedList(mutableListOf<FoundService>())
         val futures = mutableListOf<java.util.concurrent.Future<*>>()
         val done = java.util.concurrent.atomic.AtomicInteger(0)
+        val total = subnets.size * 253
+        for ((ownIp, prefix) in subnets) {
+        val nbHosts = netbiosDiscover(prefix)
         for (i in 1..254) {
             val ip = "$prefix.$i"
             if (ip == ownIp) continue
             futures.add(pool.submit {
-                val smb = portOpen(ip, 445)
+                val smb445 = portOpen(ip, 445)
+                val smb139 = if (smb445) true else portOpen(ip, 139)
+                val smb = smb445 || smb139 || nbHosts.contains(ip)
                 val ftp = portOpen(ip, 21)
                 val http = portOpen(ip, 80)
                 val https = portOpen(ip, 443)
@@ -563,11 +624,12 @@ object LanDiscovery {
                     )
                 }
                 val d = done.incrementAndGet()
-                if (d % 16 == 0) progress("LANを検索中… $d / 253")
+                if (d % 16 == 0) progress("LANを検索中… $d / $total")
             })
+        }
         }
         futures.forEach { try { it.get() } catch (e: Exception) { } }
         pool.shutdown()
-        return results.sortedBy { it.ip }
+        return results.distinctBy { it.ip }.sortedBy { it.ip }
     }
 }

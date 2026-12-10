@@ -3036,7 +3036,24 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 dialog.dismiss()
                 if (found.isEmpty()) {
-                    toastLong("共有フォルダやサーバーが見つかりませんでした。同じWi-Fiに接続しているか確認してください。")
+                    panelKind = "lan"
+                    showPanel("LAN検索の結果")
+                    panelContent.removeAllViews()
+                    panelContent.addView(TextView(this@MainActivity).apply {
+                        text = "端末が見つかりませんでした。同じWi-Fiに接続しているか、共有フォルダ側の電源や共有設定を確認してください。VPNが有効な場合は、VPNを切ってからもう一度検索すると見つかることがあります。"
+                        textSize = 13f
+                        setPadding(0, dp(8), 0, dp(8))
+                    })
+                    panelContent.addView(Button(this@MainActivity).apply {
+                        text = "IPアドレスを指定して接続先を追加"
+                        setOnClickListener {
+                            editConnection(null, Conn(0, "smb", "", "", 445, "", "", "", false))
+                        }
+                    })
+                    panelContent.addView(Button(this@MainActivity).apply {
+                        text = "もう一度検索"
+                        setOnClickListener { scanLan() }
+                    })
                 } else {
                     panelKind = "lan"
                     showPanel("LAN検索の結果")
@@ -3106,6 +3123,12 @@ class MainActivity : AppCompatActivity() {
                 })
             }
         }
+        panelContent.addView(Button(this).apply {
+            text = "IPアドレスを指定して接続先を追加"
+            setOnClickListener {
+                editConnection(null, Conn(0, "smb", "", "", 445, "", "", "", false))
+            }
+        })
         panelContent.addView(Button(this).apply {
             text = "もう一度検索"
             setOnClickListener { scanLan() }
