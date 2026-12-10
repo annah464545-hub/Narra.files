@@ -2648,16 +2648,74 @@ class MainActivity : AppCompatActivity() {
             })
         }
         layout.addView(TextView(this).apply {
-            text = "${FileServerService.url}\nPIN： ${FileServerService.pin}"
+            text = "受信待機中： ${android.os.Build.MODEL}\n${FileServerService.url}\nPIN： ${FileServerService.pin}"
             textSize = 15f
             gravity = Gravity.CENTER
             setPadding(0, dp(10), 0, 0)
         })
-        AlertDialog.Builder(this)
-            .setTitle("ブラウザで開く")
+        val pendingText = TextView(this).apply {
+            text = "近くのNarra Filesから送信されると、ここに確認が表示されます。"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, 0)
+        }
+        layout.addView(pendingText)
+        val pendingButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        pendingButtons.addView(Button(this).apply {
+            text = "許可する"
+            setOnClickListener { FileServerService.acceptPending() }
+        })
+        pendingButtons.addView(Button(this).apply {
+            text = "拒否する"
+            setOnClickListener { FileServerService.rejectPending() }
+        })
+        layout.addView(pendingButtons)
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        var lastShownState = ""
+        val poll = object : Runnable {
+            override fun run() {
+                val state = FileServerService.pendingState
+                if (state != lastShownState) {
+                    lastShownState = state
+                    when (state) {
+                        "waiting" -> {
+                            pendingText.text = "${FileServerService.pendingSender} から送信リクエスト\n" +
+                                FileServerService.pendingFiles.joinToString("\n")
+                            pendingButtons.visibility = View.VISIBLE
+                        }
+                        "accepted" -> {
+                            pendingText.text = "受信中…"
+                            pendingButtons.visibility = View.GONE
+                        }
+                        "rejected" -> {
+                            pendingText.text = "拒否しました。"
+                            pendingButtons.visibility = View.GONE
+                        }
+                        else -> {
+                            pendingText.text = if (FileServerService.lastReceivedCount > 0) {
+                                "${FileServerService.lastReceivedCount} 件を受け取りました（Download/NarraShare）"
+                            } else {
+                                "近くのNarra Filesから送信されると、ここに確認が表示されます。"
+                            }
+                            pendingButtons.visibility = View.GONE
+                        }
+                    }
+                }
+                handler.postDelayed(this, 700)
+            }
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("ファイルを受信")
             .setView(layout)
             .setPositiveButton("閉じる", null)
-            .show()
+            .create()
+        dialog.setOnDismissListener { handler.removeCallbacks(poll) }
+        dialog.show()
+        handler.post(poll)
     }
 
     private fun editConnection(existing: Conn?, prefill: Conn? = null) {
@@ -3283,7 +3341,7 @@ class MainActivity : AppCompatActivity() {
             val service = found.getOrNull(position) ?: return@setOnItemClickListener
             val host = service.host?.hostAddress ?: return@setOnItemClickListener
             dialog.dismiss()
-            askPinAndSend(host, service.port, files)
+            requestSendApproval(host, service.port, files)
         }
         dialog.setOnDismissListener {
             try { nsd.stopServiceDiscovery(discoveryListener) } catch (e: Exception) { }
@@ -3293,6 +3351,58 @@ class MainActivity : AppCompatActivity() {
             nsd.discoverServices("_narra._tcp", NsdManager.PROTOCOL_DNS_SD, discoveryListener)
         } catch (e: Exception) {
             toastLong("端末の検索を開始できませんでした")
+        }
+    }
+
+    private fun requestSendApproval(host: String, port: Int, files: List<File>) {
+        val (dialog, update) = showProgress("送信リクエスト中")
+        update("相手の許可を待っています…")
+        workPool.execute {
+            try {
+                val client = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                val builder = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
+                builder.addFormDataPart("sender", "Narra Files (${android.os.Build.MODEL})")
+                builder.addFormDataPart("count", files.size.toString())
+                files.forEachIndexed { index, file ->
+                    builder.addFormDataPart("name$index", java.net.URLEncoder.encode(file.name, "UTF-8"))
+                    builder.addFormDataPart("size$index", file.length().toString())
+                }
+                val req = okhttp3.Request.Builder().url("http://$host:$port/send-request")
+                    .post(builder.build()).build()
+                val id = client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) throw IllegalStateException("リクエストに失敗しました")
+                    res.body?.string()?.trim() ?: ""
+                }
+                if (id.isEmpty() || id == "error") throw IllegalStateException("リクエストに失敗しました")
+                var state = "waiting"
+                val deadline = System.currentTimeMillis() + 90_000
+                while (System.currentTimeMillis() < deadline) {
+                    Thread.sleep(1000)
+                    val statusReq = okhttp3.Request.Builder().url("http://$host:$port/send-status?id=$id").build()
+                    state = client.newCall(statusReq).execute().use { it.body?.string()?.trim() ?: "none" }
+                    if (state != "waiting") break
+                }
+                runOnUiThread {
+                    dialog.dismiss()
+                    when (state) {
+                        "accepted" -> sendFilesHttp(host, port, "", files, id)
+                        "rejected" -> toastLong("相手に拒否されました")
+                        else -> {
+                            toastLong("許可されませんでした。PINでの送信に切り替えます")
+                            askPinAndSend(host, port, files)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    dialog.dismiss()
+                    toastLong("リクエストに失敗しました。PINでの送信に切り替えます")
+                    askPinAndSend(host, port, files)
+                }
+            }
         }
     }
 
@@ -3314,7 +3424,7 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun sendFilesHttp(host: String, port: Int, pin: String, files: List<File>) {
+    private fun sendFilesHttp(host: String, port: Int, pin: String, files: List<File>, reqId: String = "") {
         val (dialog, update) = showProgress("送信中")
         workPool.execute {
             try {
@@ -3323,7 +3433,8 @@ class MainActivity : AppCompatActivity() {
                     .writeTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
                     .build()
                 val builder = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
-                builder.addFormDataPart("pin", pin)
+                if (pin.isNotEmpty()) builder.addFormDataPart("pin", pin)
+                if (reqId.isNotEmpty()) builder.addFormDataPart("req", reqId)
                 files.forEachIndexed { index, file ->
                     update("送信中： ${file.name}")
                     builder.addFormDataPart(
@@ -3347,7 +3458,7 @@ class MainActivity : AppCompatActivity() {
                             toastLong("${files.size} 件を送信しました")
                             clearSelection()
                         } else {
-                            toastLong("送信に失敗しました（PINを確認してください）")
+                            toastLong(if (reqId.isNotEmpty()) "送信に失敗しました" else "送信に失敗しました（PINを確認してください）")
                         }
                     }
                 }

@@ -25,6 +25,21 @@ class FileServerService : Service() {
         @Volatile var pin: String = ""
         @Volatile var url: String = ""
         @Volatile var shareDirPath: String = ""
+        // Narra同士の送信リクエスト（受信側が許可するまで待つ）
+        @Volatile var pendingId: String = ""
+        @Volatile var pendingSender: String = ""
+        @Volatile var pendingFiles: List<String> = emptyList()
+        @Volatile var pendingState: String = "none" // none / waiting / accepted / rejected
+        @Volatile var lastReceivedCount: Int = 0
+
+        fun acceptPending() { if (pendingState == "waiting") pendingState = "accepted" }
+        fun rejectPending() { if (pendingState == "waiting") pendingState = "rejected" }
+        fun clearPending() {
+            pendingId = ""
+            pendingSender = ""
+            pendingFiles = emptyList()
+            pendingState = "none"
+        }
     }
 
     private var server: NarraHttpServer? = null
@@ -145,6 +160,17 @@ class FileServerService : Service() {
 class NarraHttpServer(port: Int, private val shareDir: File, private val pin: String) : NanoHTTPD(port) {
 
     override fun serve(session: IHTTPSession): Response {
+        // Narra同士の送信リクエスト（受信側の許可待ち）
+        if (session.method == Method.POST && session.uri == "/send-request") {
+            return handleSendRequest(session)
+        }
+        if (session.uri == "/send-status") {
+            val id = session.parameters["id"]?.firstOrNull() ?: ""
+            val state = if (id.isNotEmpty() && id == FileServerService.pendingId) {
+                FileServerService.pendingState
+            } else "none"
+            return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", state)
+        }
         // アップロードは本文を読み取ってからPINを判定する（PINはmultipart本文内にあるため）
         if (session.method == Method.POST && session.uri == "/upload") {
             return handleUpload(session)
@@ -217,12 +243,45 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
         """.trimIndent()
     }
 
+    private fun handleSendRequest(session: IHTTPSession): Response {
+        val tempFiles = HashMap<String, String>()
+        return try {
+            session.parseBody(tempFiles)
+            val sender = session.parameters["sender"]?.firstOrNull() ?: "Narra Files"
+            val count = session.parameters["count"]?.firstOrNull()?.toIntOrNull() ?: 0
+            val names = (0 until count).map { i ->
+                val enc = session.parameters["name$i"]?.firstOrNull() ?: ""
+                val decoded = try { java.net.URLDecoder.decode(enc, "UTF-8") } catch (e: Exception) { enc }
+                val size = session.parameters["size$i"]?.firstOrNull()?.toLongOrNull() ?: 0L
+                "$decoded（${formatSize(size)}）"
+            }
+            val id = java.util.UUID.randomUUID().toString()
+            FileServerService.pendingId = id
+            FileServerService.pendingSender = sender
+            FileServerService.pendingFiles = names
+            FileServerService.pendingState = "waiting"
+            newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", id)
+        } catch (e: Exception) {
+            newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "text/plain; charset=utf-8", "error")
+        }
+    }
+
+    private fun formatSize(bytes: Long): String = when {
+        bytes >= 1024L * 1024 * 1024 -> String.format("%.1f GB", bytes / 1024.0 / 1024 / 1024)
+        bytes >= 1024L * 1024 -> String.format("%.1f MB", bytes / 1024.0 / 1024)
+        bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
+        else -> "$bytes B"
+    }
+
     private fun handleUpload(session: IHTTPSession): Response {
         val tempFiles = HashMap<String, String>()
         return try {
             session.parseBody(tempFiles)
             val givenPin = session.parameters["pin"]?.firstOrNull() ?: ""
-            if (givenPin != pin) {
+            val reqId = session.parameters["req"]?.firstOrNull() ?: ""
+            val approved = reqId.isNotEmpty() && reqId == FileServerService.pendingId &&
+                FileServerService.pendingState == "accepted"
+            if (givenPin != pin && !approved) {
                 return newFixedLengthResponse(
                     Response.Status.OK, "text/html; charset=utf-8", pinPage()
                 )
@@ -247,6 +306,10 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
                     dest.outputStream().use { out -> input.copyTo(out) }
                 }
                 saved++
+            }
+            if (approved) {
+                FileServerService.lastReceivedCount = saved
+                FileServerService.clearPending()
             }
             newFixedLengthResponse(
                 Response.Status.OK, "text/html; charset=utf-8",
