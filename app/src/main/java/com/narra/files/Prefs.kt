@@ -95,6 +95,11 @@ class Prefs(context: Context) {
         sp.edit().putString("tabs", paths.joinToString("\n")).putInt("active_tab", active).apply()
     }
 
+    // SNSタブ内で開いているSNS。再起動後も同じ場所に戻れるよう保持する
+    var snsDetail: String
+        get() = sp.getString("sns_detail", "") ?: ""
+        set(v) = sp.edit().putString("sns_detail", v).apply()
+
     fun recentFiles(): List<String> {
         val raw = sp.getString("recent_files", "") ?: ""
         if (raw.isEmpty()) return emptyList()

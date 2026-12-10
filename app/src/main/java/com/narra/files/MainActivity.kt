@@ -218,7 +218,7 @@ class MainActivity : AppCompatActivity() {
                 when {
                     exts.isNotEmpty() -> openSpecialTab("@cat:" + (savedInstanceState?.getString("catTitle") ?: "カテゴリ"))
                     savedSns != null -> {
-                        snsDetailPkg = savedSns
+                        setSnsDetail(savedSns)
                         openSpecialTab("@sns")
                     }
                     else -> showHome()
@@ -599,6 +599,8 @@ class MainActivity : AppCompatActivity() {
         if (tabs.isEmpty()) tabs.add(null)
         activeTab = prefs.activeTab().coerceIn(0, tabs.size - 1)
         if (!isSpecialTab(tabs[activeTab])) prevLocalTab = activeTab
+        // 再起動後もSNSタブは開いていたSNS（例：SNS › LINE）に戻る
+        snsDetailPkg = prefs.snsDetail.ifEmpty { null }?.let { OriginBadge.canonicalSns(it) }
         renderTabs()
     }
 
@@ -656,7 +658,7 @@ class MainActivity : AppCompatActivity() {
             }
             path != null && path.startsWith("@sns:") -> {
                 // 旧形式のSNS別タブは「SNS」タブ内の表示に寄せる
-                snsDetailPkg = OriginBadge.canonicalSns(path.removePrefix("@sns:"))
+                setSnsDetail(OriginBadge.canonicalSns(path.removePrefix("@sns:")))
                 if (activeTab in tabs.indices) {
                     tabs[activeTab] = "@sns"
                     var i = 0
@@ -709,8 +711,10 @@ class MainActivity : AppCompatActivity() {
         path == "@bookmarks" -> screen == Screen.PANEL && panelKind == "bookmarks"
         path == "@recents" -> screen == Screen.PANEL && panelKind == "recents"
         path != null && path.startsWith("@cat:") -> screen == Screen.CATEGORY
-        path == "@sns" -> screen == Screen.PANEL && panelKind == "sns"
-        path != null && path.startsWith("@sns:") -> screen == Screen.PANEL && panelKind == "sns"
+        path == "@sns" -> (screen == Screen.PANEL && panelKind == "sns") ||
+            (screen == Screen.CATEGORY && snsDetailPkg != null)
+        path != null && path.startsWith("@sns:") -> (screen == Screen.PANEL && panelKind == "sns") ||
+            (screen == Screen.CATEGORY && snsDetailPkg != null)
         else -> false
     }
 
@@ -860,6 +864,8 @@ class MainActivity : AppCompatActivity() {
     private fun closeTab(index: Int) {
         if (tabs.size <= 1 || index !in tabs.indices) return
         val wasActive = index == activeTab
+        // SNSタブを閉じたら、開いていたSNSの表示もリセットする（次に開くときは一覧から）
+        if (tabs[index] == "@sns" || tabs[index]?.startsWith("@sns:") == true) setSnsDetail(null)
         // ネットワークタブを閉じたら、接続中のリモートも切断する
         if (tabs[index] == NETWORK_TAB) {
             closeRemote()
@@ -1450,8 +1456,13 @@ class MainActivity : AppCompatActivity() {
     // SNSタブ内で開いているSNS（nullならSNS一覧）。フォルダと同じく同一タブ内で展開する
     private var snsDetailPkg: String? = null
 
+    private fun setSnsDetail(pkg: String?) {
+        snsDetailPkg = pkg
+        prefs.snsDetail = pkg ?: ""
+    }
+
     private fun showSnsList() {
-        snsDetailPkg = null
+        setSnsDetail(null)
         panelKind = "sns"
         showPanel("SNS")
         panelContent.removeAllViews()
@@ -1460,18 +1471,20 @@ class MainActivity : AppCompatActivity() {
             textSize = 13f
             setPadding(0, dp(8), 0, dp(8))
         })
+        // 前回の結果があれば即表示し、古ければ裏で集め直して差し替える（タブ往復で毎回待たされないため）
         val cached = snsCache
-        if (cached != null && System.currentTimeMillis() - cached.second < 60_000) {
+        if (cached != null) {
             renderSnsList(cached.first)
-            return
+            if (System.currentTimeMillis() - cached.second < 60_000) return
         }
-        val dialog = showProgress("SNSのファイルを集めています").first
+        val gen = panelGen
+        val dialog = if (cached == null) showProgress("SNSのファイルを集めています").first else null
         workPool.execute {
             val map = OriginBadge.collectSnsFiles(this)
             snsCache = map to System.currentTimeMillis()
             runOnUiThread {
-                dialog.dismiss()
-                if (screen == Screen.PANEL && panelKind == "sns") renderSnsList(map)
+                dialog?.dismiss()
+                if (gen == panelGen && screen == Screen.PANEL && panelKind == "sns") renderSnsList(map)
             }
         }
     }
@@ -1517,7 +1530,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openSnsFiles(pkgIn: String) {
         val pkg = OriginBadge.canonicalSns(pkgIn)
-        snsDetailPkg = pkg
+        setSnsDetail(pkg)
         if (!hasStorageAccess()) {
             toastLong("先にファイルへのアクセス許可が必要です")
             requestStorageAccess()
@@ -1535,7 +1548,7 @@ class MainActivity : AppCompatActivity() {
         recycler.visibility = View.VISIBLE
         pathScroll.visibility = View.GONE
         fun render(filesIn: List<File>) {
-            val files = filesIn.filter { it.exists() }
+            val files = sorted(filesIn.filter { it.exists() })
             titleView.text = "$categoryTitle（${files.size}件）"
             adapter.titleOf = { it.name }
             adapter.subtitleOf = { f -> "${f.parentFile?.name ?: ""}  ·  ${Util.formatSize(f.length())}" }
@@ -1545,17 +1558,18 @@ class MainActivity : AppCompatActivity() {
             emptyView.visibility = if (files.isEmpty()) View.VISIBLE else View.GONE
             refreshBars()
         }
+        // 前回の結果があれば即表示し、古ければ裏で集め直して差し替える
         val cached = snsCache
-        if (cached != null && System.currentTimeMillis() - cached.second < 60_000) {
+        if (cached != null) {
             render(cached.first[pkg] ?: emptyList())
-            return
+            if (System.currentTimeMillis() - cached.second < 60_000) return
         }
-        val dialog = showProgress("探しています").first
+        val dialog = if (cached == null) showProgress("探しています").first else null
         workPool.execute {
             val map = OriginBadge.collectSnsFiles(this)
             snsCache = map to System.currentTimeMillis()
             runOnUiThread {
-                dialog.dismiss()
+                dialog?.dismiss()
                 if (gen != categoryGen || screen != Screen.CATEGORY) return@runOnUiThread
                 render(map[pkg] ?: emptyList())
             }
@@ -1586,7 +1600,7 @@ class MainActivity : AppCompatActivity() {
             titleView.text = if (total > capped.size) "$categoryTitle（${total}件中${capped.size}件）" else "$categoryTitle（${capped.size}件）"
             adapter.titleOf = { it.name }
             adapter.subtitleOf = { f -> "${f.parentFile?.name ?: ""}  ·  ${Util.formatSize(f.length())}" }
-            adapter.items = capped
+            adapter.items = sorted(capped)
             adapter.notifyDataSetChanged()
             emptyView.text = "見つかりませんでした"
             emptyView.visibility = if (capped.isEmpty()) View.VISIBLE else View.GONE
@@ -2902,7 +2916,15 @@ class MainActivity : AppCompatActivity() {
             .setSingleChoiceItems(labels, prefs.sortMode) { dialog, which ->
                 prefs.sortMode = which
                 dialog.dismiss()
-                if (screen == Screen.BROWSE) reload()
+                when (screen) {
+                    Screen.BROWSE -> reload()
+                    Screen.CATEGORY -> {
+                        val detail = snsDetailPkg
+                        if (detail != null && categoryTitle.startsWith("SNS ›")) openSnsFiles(detail)
+                        else if (categoryExts.isNotEmpty()) openCategory(categoryTitle, categoryExts)
+                    }
+                    else -> { }
+                }
             }
             .setNegativeButton("キャンセル", null)
             .show()
