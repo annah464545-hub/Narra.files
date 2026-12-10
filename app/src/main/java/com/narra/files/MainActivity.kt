@@ -78,6 +78,11 @@ class MainActivity : AppCompatActivity() {
     private var remoteConn: Conn? = null
     private var remotePath: String = ""
     private var remoteEntries: List<RemoteEntry> = emptyList()
+    // ネットワークタブを離れて戻ったときに、LAN検索結果を再表示するための保持
+    private var lanFound: List<FoundService> = emptyList()
+    private var lanScanned: Boolean = false
+    // 最後にローカルで開いていたフォルダ（ネットワークからのダウンロード先などに使う）
+    private var lastLocalDir: File? = null
 
     private var screen: Screen = Screen.HOME
     private var currentDir: File? = null
@@ -175,6 +180,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        pendingWatchHandler.removeCallbacks(pendingWatch)
+        pendingWatchHandler.post(pendingWatch)
         when (screen) {
             Screen.BROWSE -> reload()
             Screen.HOME -> buildHome()
@@ -193,6 +200,19 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             else -> { }
+        }
+    }
+
+    override fun onPause() {
+        pendingWatchHandler.removeCallbacks(pendingWatch)
+        super.onPause()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra("show_receive", false) && FileServerService.running && !receiveDialogShowing) {
+            showServerQr()
         }
     }
 
@@ -478,7 +498,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun showTabContent(path: String?) {
         if (path == NETWORK_TAB) {
-            showNetwork()
+            // ネットワークタブに戻ったときは、離れる前の状態（リモート閲覧中／LAN検索結果）を復元する
+            when {
+                remoteClient != null -> {
+                    panelKind = "remote"
+                    showPanel(remoteConn?.name ?: "ネットワーク")
+                    renderRemote()
+                }
+                panelKind == "lan" && lanScanned -> {
+                    showPanel("LAN検索の結果")
+                    if (lanFound.isEmpty()) renderLanEmpty() else renderLanResults(lanFound)
+                }
+                else -> showNetwork()
+            }
             return
         }
         val dir = path?.let { File(it) }
@@ -487,8 +519,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun restoreActiveTab(forBack: Boolean = false) {
         val path = tabs.getOrNull(activeTab)
-        if (path == NETWORK_TAB && forBack) {
-            // ネットワークタブで戻るときは、別のタブへ移る（ネットワーク表示に戻り続けないため）
+        // ネットワーク画面そのものから戻るときだけ、別のタブへ移る（ネットワーク表示に戻り続けないため）。
+        // 検索や他のパネルから戻るときは、アクティブなタブ（ネットワーク含む）の表示に戻る。
+        if (path == NETWORK_TAB && forBack && screen == Screen.PANEL && panelKind == "network") {
             val idx = tabs.indexOfFirst { it != NETWORK_TAB }
             if (idx >= 0) {
                 switchTab(idx)
@@ -499,6 +532,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
         showTabContent(path)
+    }
+
+    // ローカル側の作業フォルダ。ネットワークタブ表示中は「最後に開いていたフォルダ」を使う
+    private fun localStartDir(): File {
+        lastLocalDir?.takeIf { it.isDirectory }?.let { return it }
+        tabs.firstOrNull { it != null && it != NETWORK_TAB }?.let { File(it) }?.takeIf { it.isDirectory }?.let { return it }
+        return File(Environment.getExternalStorageDirectory(), "Download")
     }
 
     private fun openNetworkTab() {
@@ -521,12 +561,18 @@ class MainActivity : AppCompatActivity() {
     private fun setActiveTabPath(path: String?) {
         if (tabs.isEmpty()) return
         if (tabs[activeTab] == NETWORK_TAB && path != NETWORK_TAB) {
-            val idx = tabs.indexOfFirst { it != NETWORK_TAB }
-            if (idx >= 0) {
-                activeTab = idx
-                persistTabs()
-                renderTabs()
+            // ネットワークタブはフォルダ表示に変えない。同じ場所のタブがあればそこへ移り、
+            // なければ新しいタブで開く（既存のフォルダタブの場所を上書きしないため）
+            val existing = tabs.indexOf(path)
+            if (existing >= 0) {
+                activeTab = existing
+            } else {
+                tabs.add(path)
+                activeTab = tabs.size - 1
             }
+            persistTabs()
+            renderTabs()
+            return
         }
         if (tabs[activeTab] != path) {
             tabs[activeTab] = path
@@ -594,11 +640,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchTab(index: Int) {
         if (index !in tabs.indices) return
-        // すでにそのタブのフォルダ／ホーム／ネットワークを表示しているなら読み直さない
-        if (index == activeTab && (screen == Screen.BROWSE || screen == Screen.HOME)) return
-        if (index == activeTab && tabs[index] == NETWORK_TAB && screen == Screen.PANEL &&
-            (panelKind == "network" || panelKind == "remote" || panelKind == "lan")
-        ) return
+        // すでにそのタブの内容を表示しているなら読み直さない。
+        // 表示中の画面とタブの内容が食い違うとき（画面回転直後など）は、必ず表示し直す
+        if (index == activeTab) {
+            val path = tabs[index]
+            val showing = when {
+                path == NETWORK_TAB -> screen == Screen.PANEL &&
+                    (panelKind == "network" || panelKind == "remote" || panelKind == "lan")
+                path == null -> screen == Screen.HOME
+                else -> screen == Screen.BROWSE && currentDir?.absolutePath == path
+            }
+            if (showing) return
+        }
         activeTab = index
         persistTabs()
         renderTabs()
@@ -616,6 +669,13 @@ class MainActivity : AppCompatActivity() {
     private fun closeTab(index: Int) {
         if (tabs.size <= 1 || index !in tabs.indices) return
         val wasActive = index == activeTab
+        // ネットワークタブを閉じたら、接続中のリモートも切断する
+        if (tabs[index] == NETWORK_TAB) {
+            closeRemote()
+            lanFound = emptyList()
+            lanScanned = false
+            if (panelKind == "remote" || panelKind == "lan") panelKind = "network"
+        }
         tabs.removeAt(index)
         // 閉じたタブより後ろのタブは番号が1つずれるので、アクティブも合わせてずらす
         if (index < activeTab) activeTab--
@@ -1609,6 +1669,7 @@ class MainActivity : AppCompatActivity() {
         }
         screen = Screen.BROWSE
         currentDir = dir
+        lastLocalDir = dir
         clearSelectionInternal()
         setActiveTabPath(dir.absolutePath)
         prefs.pushRecent(dir.absolutePath)
@@ -2595,9 +2656,7 @@ class MainActivity : AppCompatActivity() {
         panelContent.addView(Button(this).apply {
             text = "ファイルを選んで近くの端末へ送信"
             setOnClickListener {
-                val start = tabs.getOrNull(activeTab)?.let { File(it) }?.takeIf { it.isDirectory }
-                    ?: File(Environment.getExternalStorageDirectory(), "Download")
-                pickLocalFile(start) { file -> discoverAndSend(listOf(file)) }
+                pickLocalFile(localStartDir()) { file -> discoverAndSend(listOf(file)) }
             }
         })
 
@@ -2670,6 +2729,17 @@ class MainActivity : AppCompatActivity() {
             text = "接続を追加"
             setOnClickListener { editConnection(null) }
         })
+    }
+
+    private var receiveDialogShowing = false
+    private val pendingWatchHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val pendingWatch = object : Runnable {
+        override fun run() {
+            if (FileServerService.running && FileServerService.pendingState == "waiting" && !receiveDialogShowing) {
+                showServerQr()
+            }
+            pendingWatchHandler.postDelayed(this, 1000)
+        }
     }
 
     private fun showServerQr() {
@@ -2759,7 +2829,11 @@ class MainActivity : AppCompatActivity() {
             .setView(layout)
             .setPositiveButton("閉じる", null)
             .create()
-        dialog.setOnDismissListener { handler.removeCallbacks(poll) }
+        dialog.setOnDismissListener {
+            handler.removeCallbacks(poll)
+            receiveDialogShowing = false
+        }
+        receiveDialogShowing = true
         dialog.show()
         handler.post(poll)
     }
@@ -2841,6 +2915,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun connectRemote(conn: Conn) {
+        closeRemote()
         val (dialog, update) = showProgress("${conn.name} に接続中")
         workPool.execute {
             try {
@@ -2885,8 +2960,9 @@ class MainActivity : AppCompatActivity() {
                 val entries = client.list(path)
                 runOnUiThread {
                     dialog.dismiss()
-                    if (panelKind == "remote") {
-                        remoteEntries = entries
+                    // 一覧は保持しておき、表示中（ネットワークタブのリモート画面）のときだけ描き直す
+                    remoteEntries = entries
+                    if (panelKind == "remote" && screen == Screen.PANEL) {
                         renderRemote()
                     }
                 }
@@ -2987,8 +3063,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun downloadRemote(entry: RemoteEntry) {
         val client = remoteClient ?: return
-        val destDir = tabs.getOrNull(activeTab)?.let { File(it) }?.takeIf { it.isDirectory }
-            ?: File(Environment.getExternalStorageDirectory(), "Download")
+        // 保存先は最後に開いていたローカルフォルダ（ネットワークタブ表示中でもそこへ保存する）
+        val destDir = localStartDir()
         val dest = Util.uniqueName(destDir, entry.name)
         val (dialog, update) = showProgress("ダウンロード中")
         workPool.execute {
@@ -3018,9 +3094,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun uploadToRemote() {
         val client = remoteClient ?: return
-        val start = tabs.getOrNull(activeTab)?.let { File(it) }?.takeIf { it.isDirectory }
-            ?: File(Environment.getExternalStorageDirectory(), "Download")
-        pickLocalFile(start) { file ->
+        pickLocalFile(localStartDir()) { file ->
             val remoteDest = joinRemote(remotePath, file.name)
             val (dialog, update) = showProgress("アップロード中")
             workPool.execute {
@@ -3139,32 +3213,41 @@ class MainActivity : AppCompatActivity() {
             }
             runOnUiThread {
                 dialog.dismiss()
-                if (found.isEmpty()) {
+                // 結果は保持しておく。ネットワークタブを表示中のときだけ画面を切り替え、
+                // 別のタブを見ているときは画面を奪わずに知らせるだけにする
+                lanFound = found
+                lanScanned = true
+                val showingNetwork = tabs.getOrNull(activeTab) == NETWORK_TAB && screen == Screen.PANEL &&
+                    (panelKind == "network" || panelKind == "lan")
+                if (showingNetwork) {
                     panelKind = "lan"
                     showPanel("LAN検索の結果")
-                    panelContent.removeAllViews()
-                    panelContent.addView(TextView(this@MainActivity).apply {
-                        text = "端末が見つかりませんでした。同じWi-Fiに接続しているか、共有フォルダ側の電源や共有設定を確認してください。VPNが有効な場合は、VPNを切ってからもう一度検索すると見つかることがあります。"
-                        textSize = 13f
-                        setPadding(0, dp(8), 0, dp(8))
-                    })
-                    panelContent.addView(Button(this@MainActivity).apply {
-                        text = "IPアドレスを指定して接続先を追加"
-                        setOnClickListener {
-                            editConnection(null, Conn(0, "smb", "", "", 445, "", "", "", false))
-                        }
-                    })
-                    panelContent.addView(Button(this@MainActivity).apply {
-                        text = "もう一度検索"
-                        setOnClickListener { scanLan() }
-                    })
+                    if (found.isEmpty()) renderLanEmpty() else renderLanResults(found)
                 } else {
                     panelKind = "lan"
-                    showPanel("LAN検索の結果")
-                    renderLanResults(found)
+                    toastLong("LAN検索が終わりました。ネットワークタブで結果を確認できます")
                 }
             }
         }
+    }
+
+    private fun renderLanEmpty() {
+        panelContent.removeAllViews()
+        panelContent.addView(TextView(this).apply {
+            text = "端末が見つかりませんでした。同じWi-Fiに接続しているか、共有フォルダ側の電源や共有設定を確認してください。VPNが有効な場合は、VPNを切ってからもう一度検索すると見つかることがあります。"
+            textSize = 13f
+            setPadding(0, dp(8), 0, dp(8))
+        })
+        panelContent.addView(Button(this).apply {
+            text = "IPアドレスを指定して接続先を追加"
+            setOnClickListener {
+                editConnection(null, Conn(0, "smb", "", "", 445, "", "", "", false))
+            }
+        })
+        panelContent.addView(Button(this).apply {
+            text = "もう一度検索"
+            setOnClickListener { scanLan() }
+        })
     }
 
     private fun renderLanResults(found: List<FoundService>) {
@@ -3240,6 +3323,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun connectDiscoveredSmb(ip: String, share: String) {
+        closeRemote()
         val conn = Conn(System.currentTimeMillis(), "smb", "$ip/$share", ip, 445, "", "", share, false)
         val (dialog, update) = showProgress("接続中")
         workPool.execute {

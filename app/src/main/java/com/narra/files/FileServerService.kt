@@ -43,6 +43,52 @@ class FileServerService : Service() {
     }
 
     private var server: NarraHttpServer? = null
+    private val watchHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var lastWatchedState = "none"
+    private val watchRunnable = object : Runnable {
+        override fun run() {
+            val state = pendingState
+            if (state != lastWatchedState) {
+                if (state == "waiting") notifyPendingRequest() else cancelPendingNotification()
+                lastWatchedState = state
+            }
+            watchHandler.postDelayed(this, 1000)
+        }
+    }
+
+    private fun notifyPendingRequest() {
+        try {
+            val manager = getSystemService(NotificationManager::class.java)
+            val channelId = "narra_receive"
+            manager.createNotificationChannel(
+                NotificationChannel(channelId, "ファイル受信リクエスト", NotificationManager.IMPORTANCE_HIGH)
+            )
+            val openIntent = PendingIntent.getActivity(
+                this, 2,
+                Intent(this, MainActivity::class.java)
+                    .putExtra("show_receive", true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val filesText = pendingFiles.joinToString("、")
+            val notification = Notification.Builder(this, channelId)
+                .setContentTitle("ファイル送信リクエスト")
+                .setContentText("$pendingSender から $filesText")
+                .setStyle(Notification.BigTextStyle().bigText("$pendingSender から送信リクエストが届いています。タップして許可してください。\n$filesText"))
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentIntent(openIntent)
+                .setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_CALL)
+                .build()
+            manager.notify(2002, notification)
+        } catch (e: Exception) { }
+    }
+
+    private fun cancelPendingNotification() {
+        try {
+            getSystemService(NotificationManager::class.java).cancel(2002)
+        } catch (e: Exception) { }
+    }
     private var nsdManager: NsdManager? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
 
@@ -80,9 +126,13 @@ class FileServerService : Service() {
         }
         registerNsd()
         startForeground(1001, buildNotification())
+        lastWatchedState = pendingState
+        watchHandler.post(watchRunnable)
     }
 
     private fun stopServer() {
+        watchHandler.removeCallbacks(watchRunnable)
+        cancelPendingNotification()
         try { server?.stop() } catch (e: Exception) { }
         server = null
         unregisterNsd()
