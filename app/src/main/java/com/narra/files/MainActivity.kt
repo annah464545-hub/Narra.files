@@ -2593,6 +2593,8 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private var settingsDialog: AlertDialog? = null
+
     private fun showSettings() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2640,6 +2642,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     prefs.trashAutoDeleteDays = days
                     if (days > 0) runTrashAutoDelete()
+                    settingsDialog?.dismiss()
                     showSettings()
                 }
             }
@@ -2662,11 +2665,12 @@ class MainActivity : AppCompatActivity() {
             }
             layout.addView(b)
         }
-        AlertDialog.Builder(this)
+        settingsDialog = AlertDialog.Builder(this)
             .setTitle("設定（Narra Files v" + (try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }) + "）")
             .setView(layout)
             .setPositiveButton("閉じる", null)
             .setOnDismissListener {
+                settingsDialog = null
                 // 「閉じる」以外（戻る等）で閉じても変更を保存する
                 prefs.showHidden = hiddenCb.isChecked
                 prefs.dirsFirst = dirsFirstCb.isChecked
