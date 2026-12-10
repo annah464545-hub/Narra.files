@@ -46,7 +46,8 @@ class FileServerService : Service() {
         // 自動受信待機を開始する（設定オン・未起動・手動停止中でないときだけ）
         fun ensureAutoStarted(context: android.content.Context) {
             if (running || autoSuppressed) return
-            if (!Prefs(context).autoReceive) return
+            val prefs = Prefs(context)
+            if (!prefs.autoReceive || prefs.autoReceiveSuppressed) return
             try {
                 val intent = Intent(context, FileServerService::class.java).putExtra("AUTO", true)
                 if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
@@ -197,13 +198,19 @@ class FileServerService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "STOP") {
+            // 通知・画面からの停止は手動停止として扱い、手動起動するまで自動待機を再開しない
+            autoSuppressed = true
+            Prefs(this).autoReceiveSuppressed = true
             stopSelf()
             return START_NOT_STICKY
         }
         val auto = intent?.getBooleanExtra("AUTO", false) ?: false
         // 手動起動が優先。自動起動は、手動で起動済みのときは上書きしない
         if (!running || !auto) autoStarted = auto
-        if (!auto) autoSuppressed = false // 手動起動は手動停止の抑制を解除する
+        if (!auto) {
+            autoSuppressed = false // 手動起動は手動停止の抑制を解除する
+            Prefs(this).autoReceiveSuppressed = false
+        }
         startServer()
         // 自動待機はシステムに殺されても勝手に復活させない（背面で稼働し続けるため）
         return if (autoStarted) START_NOT_STICKY else START_STICKY
@@ -311,6 +318,7 @@ class FileServerService : Service() {
             .setContentIntent(openIntent)
             .addAction(Notification.Action.Builder(null, "停止", stopIntent).build())
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .build()
     }
 }

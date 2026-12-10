@@ -51,6 +51,11 @@ class Prefs(context: Context) {
         get() = sp.getLong("lastTrashPurgeAt", 0L)
         set(v) = sp.edit().putLong("lastTrashPurgeAt", v).apply()
 
+    // 手動で停止したら、次に手動起動するまで自動待機を再開しない（アプリ再起動後も保持）
+    var autoReceiveSuppressed: Boolean
+        get() = sp.getBoolean("autoReceiveSuppressed", false)
+        set(v) = sp.edit().putBoolean("autoReceiveSuppressed", v).apply()
+
     // SNS由来バッジをアイコン右上に表示するか
     var snsBadge: Boolean
         get() = sp.getBoolean("snsBadge", true)

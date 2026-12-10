@@ -3026,7 +3026,10 @@ class MainActivity : AppCompatActivity() {
                 adapter.notifyDataSetChanged()
                 if (prefs.autoReceive) {
                     // オフ→オンに切り替えたときだけ手動停止の抑制を解除する
-                    if (!wasAutoReceive) FileServerService.autoSuppressed = false
+                    if (!wasAutoReceive) {
+                        FileServerService.autoSuppressed = false
+                        prefs.autoReceiveSuppressed = false
+                    }
                     startAutoReceive()
                 } else {
                     // オフにしたら自動待機分はその場で止める（手動起動分は止めない）
@@ -3083,7 +3086,7 @@ class MainActivity : AppCompatActivity() {
                     // 手動停止したら、アプリを開き直すまで自動待機で勝手に再開しない
                     FileServerService.autoSuppressed = true
                     startService(Intent(this@MainActivity, FileServerService::class.java).setAction("STOP"))
-                    toastLong(if (prefs.autoReceive) "サーバーを停止しました。アプリを開き直すまで自動待機も止まります" else "サーバーを停止しました")
+                    toastLong(if (prefs.autoReceive) "サーバーを停止しました。手動で起動するまで自動待機も止まります" else "サーバーを停止しました")
                     panelContent.postDelayed({ if (panelKind == "network") renderNetwork() }, 400)
                 }
             })
