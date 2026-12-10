@@ -426,3 +426,134 @@ fun createRemoteClient(conn: Conn): RemoteClient = when (conn.type) {
     "ftp" -> FtpRemoteClient(conn)
     else -> DavRemoteClient(conn)
 }
+
+// ---------------- LAN検索 ----------------
+
+data class FoundService(
+    val ip: String,
+    val hostname: String,
+    val smbShares: List<String>,
+    val smbFound: Boolean,
+    val smbNeedsAuth: Boolean,
+    val ftp: Boolean,
+    val webdav: Boolean,
+    val webdavTls: Boolean,
+    val webdavPort: Int
+)
+
+object LanDiscovery {
+
+    fun localSubnet(): Pair<String, String>? {
+        try {
+            val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val ni = interfaces.nextElement()
+                if (!ni.isUp || ni.isLoopback) continue
+                for (addr in ni.interfaceAddresses) {
+                    val inet = addr.address
+                    if (inet is java.net.Inet4Address && !inet.isLoopbackAddress) {
+                        val ip = inet.hostAddress ?: continue
+                        val prefix = ip.substringBeforeLast('.')
+                        return ip to prefix
+                    }
+                }
+            }
+        } catch (e: Exception) { }
+        return null
+    }
+
+    private fun portOpen(ip: String, port: Int, timeoutMs: Int = 250): Boolean {
+        return try {
+            java.net.Socket().use { s ->
+                s.connect(java.net.InetSocketAddress(ip, port), timeoutMs)
+                true
+            }
+        } catch (e: Exception) { false }
+    }
+
+    fun enumerateSmbShares(ip: String, user: String, pass: String): List<String>? {
+        return try {
+            val props = java.util.Properties().apply {
+                setProperty("jcifs.smb.client.responseTimeout", "4000")
+                setProperty("jcifs.smb.client.connTimeout", "4000")
+                setProperty("jcifs.smb.client.soTimeout", "5000")
+                setProperty("jcifs.smb.client.dfs.disabled", "true")
+            }
+            val base = jcifs.context.BaseContext(jcifs.config.PropertyConfiguration(props))
+            val ctx = if (user.isEmpty()) {
+                base.withAnonymousCredentials()
+            } else {
+                base.withCredentials(jcifs.smb.NtlmPasswordAuthenticator("", user, pass))
+            }
+            val root = jcifs.smb.SmbFile("smb://$ip/", ctx)
+            val files = root.listFiles() ?: return emptyList()
+            files.map { it.name.trimEnd('/') }
+                .filter { it.isNotEmpty() && !it.endsWith("$") }
+                .sorted()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun checkWebDav(ip: String, port: Int, tls: Boolean): Boolean {
+        return try {
+            val client = OkHttpClient.Builder()
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(2, TimeUnit.SECONDS)
+                .build()
+            val scheme = if (tls) "https" else "http"
+            val req = Request.Builder().url("$scheme://$ip:$port/")
+                .method("OPTIONS", ByteArray(0).toRequestBody(null)).build()
+            client.newCall(req).execute().use { res ->
+                res.header("DAV") != null || (res.header("Allow")?.contains("PROPFIND") == true)
+            }
+        } catch (e: Exception) { false }
+    }
+
+    fun scan(progress: (String) -> Unit): List<FoundService> {
+        val (ownIp, prefix) = localSubnet() ?: return emptyList()
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(48)
+        val results = java.util.Collections.synchronizedList(mutableListOf<FoundService>())
+        val futures = mutableListOf<java.util.concurrent.Future<*>>()
+        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        for (i in 1..254) {
+            val ip = "$prefix.$i"
+            if (ip == ownIp) continue
+            futures.add(pool.submit {
+                val smb = portOpen(ip, 445)
+                val ftp = portOpen(ip, 21)
+                val http = portOpen(ip, 80)
+                val https = portOpen(ip, 443)
+                if (smb || ftp || http || https) {
+                    var shares: List<String> = emptyList()
+                    var needsAuth = false
+                    if (smb) {
+                        val found = enumerateSmbShares(ip, "", "")
+                        if (found == null) needsAuth = true else shares = found
+                    }
+                    var dav = false
+                    var davTls = false
+                    var davPort = 0
+                    if (http && checkWebDav(ip, 80, false)) { dav = true; davPort = 80 }
+                    if (!dav && https && checkWebDav(ip, 443, true)) { dav = true; davTls = true; davPort = 443 }
+                    val hostname = try {
+                        val name = java.net.InetAddress.getByName(ip).canonicalHostName
+                        if (name == ip) "" else name
+                    } catch (e: Exception) { "" }
+                    results.add(
+                        FoundService(
+                            ip = ip, hostname = hostname,
+                            smbShares = shares, smbFound = smb, smbNeedsAuth = needsAuth,
+                            ftp = ftp, webdav = dav, webdavTls = davTls, webdavPort = davPort
+                        )
+                    )
+                }
+                val d = done.incrementAndGet()
+                if (d % 16 == 0) progress("LANを検索中… $d / 253")
+            })
+        }
+        futures.forEach { try { it.get() } catch (e: Exception) { } }
+        pool.shutdown()
+        return results.sortedBy { it.ip }
+    }
+}

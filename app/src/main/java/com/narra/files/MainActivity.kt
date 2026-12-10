@@ -161,7 +161,7 @@ class MainActivity : AppCompatActivity() {
                 "cleaner" -> showCleaner()
                 "bookmarks" -> showBookmarks()
                 "recents" -> showRecents()
-                "network", "remote" -> showNetwork()
+                "network", "remote", "lan" -> showNetwork()
                 else -> showHome()
             }
             "TRASH" -> showTrash()
@@ -2555,6 +2555,16 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        panelSectionTitle("LAN検索")
+        panelContent.addView(TextView(this).apply {
+            text = "同じWi-Fi（LAN）の中にある共有フォルダ（SMB）やFTP・WebDAVサーバーを探します。"
+            textSize = 13f
+        })
+        panelContent.addView(Button(this).apply {
+            text = "LANを検索"
+            setOnClickListener { scanLan() }
+        })
+
         panelSectionTitle("接続先（SMB / FTP / WebDAV）")
         val conns = ConnStore.load(this)
         if (conns.isEmpty()) {
@@ -2650,10 +2660,10 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun editConnection(existing: Conn?) {
+    private fun editConnection(existing: Conn?, prefill: Conn? = null) {
         val types = arrayOf("SMB（Windows共有・NAS）", "FTP", "WebDAV（クラウド・NAS）")
         val typeKeys = arrayOf("smb", "ftp", "dav")
-        var typeIndex = existing?.let { typeKeys.indexOf(it.type).coerceAtLeast(0) } ?: 0
+        var typeIndex = (existing ?: prefill)?.let { typeKeys.indexOf(it.type).coerceAtLeast(0) } ?: 0
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2684,15 +2694,15 @@ class MainActivity : AppCompatActivity() {
                     .show()
             }
         })
-        val nameEt = field("名前", existing?.name ?: "", "例: 自宅NAS")
-        val hostEt = field("ホスト名 / IPアドレス", existing?.host ?: "", "例: 192.168.1.10")
-        val portEt = field("ポート（空欄で標準）", existing?.port?.takeIf { it > 0 }?.toString() ?: "", "SMB:445 FTP:21 WebDAV:80/443")
+        val nameEt = field("名前", existing?.name ?: prefill?.name ?: "", "例: 自宅NAS")
+        val hostEt = field("ホスト名 / IPアドレス", existing?.host ?: prefill?.host ?: "", "例: 192.168.1.10")
+        val portEt = field("ポート（空欄で標準）", (existing?.port ?: prefill?.port)?.takeIf { it > 0 }?.toString() ?: "", "SMB:445 FTP:21 WebDAV:80/443")
         val userEt = field("ユーザー名（空欄でゲスト/匿名）", existing?.user ?: "")
         val passEt = field("パスワード", existing?.pass ?: "", password = true)
-        val pathEt = field("共有名 / パス", existing?.path ?: "", "SMBは共有フォルダ名、WebDAVは /dav/files/ のようなパス")
+        val pathEt = field("共有名 / パス", existing?.path ?: prefill?.path ?: "", "SMBは共有フォルダ名、WebDAVは /dav/files/ のようなパス")
         val tlsCheck = CheckBox(this).apply {
             text = "HTTPSを使う（WebDAV）"
-            isChecked = existing?.useTls ?: false
+            isChecked = existing?.useTls ?: prefill?.useTls ?: false
         }
         layout.addView(tlsCheck)
 
@@ -3015,6 +3025,172 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun scanLan() {
+        val (dialog, update) = showProgress("LANを検索中") { }
+        workPool.execute {
+            val found = try {
+                LanDiscovery.scan { msg -> update(msg) }
+            } catch (e: Exception) {
+                emptyList()
+            }
+            runOnUiThread {
+                dialog.dismiss()
+                if (found.isEmpty()) {
+                    toastLong("共有フォルダやサーバーが見つかりませんでした。同じWi-Fiに接続しているか確認してください。")
+                } else {
+                    panelKind = "lan"
+                    showPanel("LAN検索の結果")
+                    renderLanResults(found)
+                }
+            }
+        }
+    }
+
+    private fun renderLanResults(found: List<FoundService>) {
+        panelContent.removeAllViews()
+        panelContent.addView(TextView(this).apply {
+            text = "${found.size} 台の端末が見つかりました。接続したい項目をタップしてください。"
+            textSize = 13f
+            setPadding(0, dp(4), 0, dp(6))
+        })
+        found.forEach { host ->
+            panelContent.addView(TextView(this).apply {
+                text = if (host.hostname.isNotEmpty()) "${host.hostname}  (${host.ip})" else host.ip
+                textSize = 15f
+                setPadding(0, dp(12), 0, dp(4))
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            })
+            if (host.smbFound) {
+                if (host.smbShares.isNotEmpty()) {
+                    host.smbShares.forEach { share ->
+                        panelContent.addView(Button(this).apply {
+                            text = "SMB共有： $share"
+                            setOnClickListener { connectDiscoveredSmb(host.ip, share) }
+                        })
+                    }
+                } else {
+                    panelContent.addView(Button(this).apply {
+                        text = if (host.smbNeedsAuth) "SMB共有（要ログイン）" else "SMB共有（共有名を入力）"
+                        setOnClickListener { askSmbCredentials(host.ip) }
+                    })
+                }
+            }
+            if (host.ftp) {
+                panelContent.addView(Button(this).apply {
+                    text = "FTPサーバー"
+                    setOnClickListener {
+                        editConnection(null, Conn(0, "ftp", host.hostname.ifEmpty { host.ip }, host.ip, 21, "", "", "", false))
+                    }
+                })
+            }
+            if (host.webdav) {
+                panelContent.addView(Button(this).apply {
+                    text = "WebDAVサーバー"
+                    setOnClickListener {
+                        editConnection(null, Conn(0, "dav", host.hostname.ifEmpty { host.ip }, host.ip, host.webdavPort, "", "", "", host.webdavTls))
+                    }
+                })
+            }
+        }
+        panelContent.addView(Button(this).apply {
+            text = "もう一度検索"
+            setOnClickListener { scanLan() }
+        })
+    }
+
+    private fun connectDiscoveredSmb(ip: String, share: String) {
+        val conn = Conn(System.currentTimeMillis(), "smb", "$ip/$share", ip, 445, "", "", share, false)
+        val (dialog, update) = showProgress("接続中")
+        workPool.execute {
+            try {
+                update("ゲストで接続しています…")
+                val client = createRemoteClient(conn)
+                val entries = client.list("")
+                val list = ConnStore.load(this)
+                list.removeAll { it.type == "smb" && it.host == ip && it.path == share }
+                list.add(conn)
+                ConnStore.save(this, list)
+                runOnUiThread {
+                    dialog.dismiss()
+                    remoteClient = client
+                    remoteConn = conn
+                    remotePath = ""
+                    remoteEntries = entries
+                    panelKind = "remote"
+                    showPanel(conn.name)
+                    renderRemote()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    dialog.dismiss()
+                    askSmbCredentials(ip, share)
+                }
+            }
+        }
+    }
+
+    private fun askSmbCredentials(ip: String, share: String = "") {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        fun field(label: String, value: String, password: Boolean = false): EditText {
+            layout.addView(TextView(this).apply { text = label; textSize = 13f; setPadding(0, dp(8), 0, 0) })
+            val et = EditText(this).apply {
+                setText(value)
+                isSingleLine = true
+                if (password) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            layout.addView(et)
+            return et
+        }
+        val userEt = field("ユーザー名", "")
+        val passEt = field("パスワード", "", password = true)
+        val shareEt = field("共有名", share)
+        AlertDialog.Builder(this)
+            .setTitle("$ip へ接続")
+            .setView(layout)
+            .setPositiveButton("接続") { _, _ ->
+                val user = userEt.text.toString().trim()
+                val pass = passEt.text.toString()
+                val shareName = shareEt.text.toString().trim()
+                if (shareName.isEmpty()) {
+                    // 共有名が未入力なら、ログイン情報で共有一覧を取得する
+                    val (dialog, update) = showProgress("共有フォルダを検索中")
+                    workPool.execute {
+                        update("共有フォルダの一覧を取得しています…")
+                        val shares = LanDiscovery.enumerateSmbShares(ip, user, pass)
+                        runOnUiThread {
+                            dialog.dismiss()
+                            if (shares.isNullOrEmpty()) {
+                                toastLong("共有フォルダが見つかりませんでした。ユーザー名とパスワードを確認してください。")
+                            } else {
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("共有フォルダを選ぶ")
+                                    .setItems(shares.toTypedArray()) { _, which ->
+                                        saveAndConnectSmb(ip, shares[which], user, pass)
+                                    }
+                                    .show()
+                            }
+                        }
+                    }
+                } else {
+                    saveAndConnectSmb(ip, shareName, user, pass)
+                }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun saveAndConnectSmb(ip: String, share: String, user: String, pass: String) {
+        val conn = Conn(System.currentTimeMillis(), "smb", "$ip/$share", ip, 445, user, pass, share, false)
+        val list = ConnStore.load(this)
+        list.removeAll { it.type == "smb" && it.host == ip && it.path == share }
+        list.add(conn)
+        ConnStore.save(this, list)
+        connectRemote(conn)
+    }
+
     private fun sendSelectedToNearby() {
         val files = selectedFiles().filter { it.isFile }
         if (files.isEmpty()) {
@@ -3156,6 +3332,7 @@ class MainActivity : AppCompatActivity() {
                     showHome()
                 }
             }
+            screen == Screen.PANEL && panelKind == "lan" -> showNetwork()
             screen == Screen.PANEL && panelKind == "remote" -> {
                 if (remotePath.isNotEmpty()) {
                     remotePath = parentRemote(remotePath)
