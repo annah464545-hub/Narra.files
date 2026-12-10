@@ -1119,8 +1119,8 @@ class MainActivity : AppCompatActivity() {
             Triple("film", "映像", 0xFFB04FD8.toInt()),
             Triple("doc", "ドキュメント", 0xFF3E8FE0.toInt()),
             Triple("music", "音声", 0xFFE0526E.toInt()),
-            Triple("apps", "アプリ", 0xFF2BB3A3.toInt(),
-            Triple("sns", "SNS", 0xFF26A69A.toInt()))
+            Triple("apps", "アプリ", 0xFF2BB3A3.toInt()),
+            Triple("sns", "SNS", 0xFF26A69A.toInt())
         )
         cats.forEach { (glyph, label, color) ->
             val cell = iconCell(circleIcon(glyph, color, 52), label) {

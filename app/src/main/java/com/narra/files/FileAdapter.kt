@@ -195,13 +195,14 @@ class FileAdapter(
         if (file.isFile && (Util.isImage(file) || Util.isVideo(file) || Util.extOf(file) == "apk")) {
             loadThumb(file, holder)
         }
-        // 由来SNSのバッジ（右上）
+        // 由来SNSのバッジ（右上）。フォルダはパスの形だけで判定する（MediaStoreはファイル用）
         holder.badge.visibility = View.GONE
         holder.badge.setImageBitmap(null)
-        if (showOriginBadge && file.isFile) {
+        if (showOriginBadge) {
             val ctx = holder.itemView.context
             thumbPool.execute {
-                val pkg = OriginBadge.resolve(ctx, file)
+                val pkg = if (file.isDirectory) OriginBadge.packageForPath(file.absolutePath)
+                else OriginBadge.resolve(ctx, file)
                 val bmp = pkg?.let { OriginBadge.badgeBitmap(ctx, it) }
                 if (bmp != null) {
                     mainHandler.post {
