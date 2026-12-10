@@ -66,11 +66,13 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
     implementation("com.hierynomus:smbj:0.14.0")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
     implementation("com.github.tony19:logback-android:3.0.0")
     implementation("commons-net:commons-net:3.11.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("com.google.zxing:core:3.5.3")
-    implementation("eu.agno3.jcifs:jcifs-ng:2.1.9")
+    implementation("eu.agno3.jcifs:jcifs-ng:2.1.9") {
+        exclude(group = "org.bouncycastle", module = "bcprov-jdk15on")
+    }
 }
