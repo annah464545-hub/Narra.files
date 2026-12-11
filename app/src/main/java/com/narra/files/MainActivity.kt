@@ -260,7 +260,9 @@ class MainActivity : AppCompatActivity() {
                 "bookmarks" -> openSpecialTab("@bookmarks")
                 "recents" -> openSpecialTab("@recents")
                 "sns" -> openSpecialTab("@sns")
-                "network", "remote", "lan" -> openNetworkTab()
+                "cloud" -> openSpecialTab(CLOUD_TAB)
+                "remote" -> if (savedInstanceState?.getString("remoteType") == "drive") openSpecialTab(CLOUD_TAB) else openNetworkTab()
+                "network", "lan" -> openNetworkTab()
                 else -> showHome()
             }
             "TRASH" -> openSpecialTab("@trash")
@@ -357,6 +359,7 @@ class MainActivity : AppCompatActivity() {
         outState.putString("snsPkg", snsDetailPkg)
         outState.putString("catExts", categoryExts.joinToString(","))
         outState.putString("panelKind", panelKind)
+        outState.putString("remoteType", remoteConn?.type ?: "")
     }
 
     private fun applyTheme() {
@@ -412,7 +415,6 @@ class MainActivity : AppCompatActivity() {
         }
         topIconBtn("search", "検索") { showScopedSearch() }
         topIconBtn("apps", "表示切り替え") { showViewMenu() }
-        topIconBtn("sliders", "メニュー") { showMainMenu() }
         root.addView(topBar, LinearLayout.LayoutParams(-1, -2))
 
         tabScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
@@ -729,7 +731,7 @@ class MainActivity : AppCompatActivity() {
         if (path == NETWORK_TAB) {
             // ネットワークタブに戻ったときは、離れる前の状態（リモート閲覧中／LAN検索結果）を復元する
             when {
-                remoteClient != null -> {
+                remoteClient != null && remoteConn?.type != "drive" -> {
                     panelKind = "remote"
                     showPanel(remoteConn?.name ?: "ネットワーク")
                     renderRemote()
@@ -886,9 +888,11 @@ class MainActivity : AppCompatActivity() {
             val path = tabs[index]
             val showing = when {
                 path == NETWORK_TAB -> screen == Screen.PANEL &&
-                    (panelKind == "network" || panelKind == "remote" || panelKind == "lan")
+                    (panelKind == "network" || panelKind == "lan" ||
+                        (panelKind == "remote" && remoteConn?.type != "drive"))
                 path == CLOUD_TAB -> screen == Screen.PANEL &&
-                    (panelKind == "cloud" || panelKind == "remote")
+                    (panelKind == "cloud" ||
+                        (panelKind == "remote" && remoteConn?.type == "drive"))
                 isSpecialTab(path) -> isTabTopScreen(path)
                 path == null -> screen == Screen.HOME
                 else -> screen == Screen.BROWSE && currentDir?.absolutePath == path
@@ -920,10 +924,10 @@ class MainActivity : AppCompatActivity() {
             if (panelKind == "remote") panelKind = "cloud"
         }
         if (tabs[index] == NETWORK_TAB) {
-            closeRemote()
+            if (remoteConn?.type != "drive") closeRemote()
             lanFound = emptyList()
             lanScanned = false
-            if (panelKind == "remote" || panelKind == "lan") panelKind = "network"
+            if ((panelKind == "remote" && remoteConn?.type != "drive") || panelKind == "lan") panelKind = "network"
         }
         tabs.removeAt(index)
         // 閉じたタブより後ろのタブは番号が1つずれるので、アクティブも合わせてずらす
@@ -1361,13 +1365,14 @@ class MainActivity : AppCompatActivity() {
             Triple("star", "ブックマーク") { openSpecialTab("@bookmarks") },
             Triple("clock", "最近のファイル") { openSpecialTab("@recents") },
             Triple("cloud", "クラウド") { openSpecialTab(CLOUD_TAB) },
-            Triple("network", "ネットワーク") { openNetworkTab() }
+            Triple("network", "ネットワーク") { openNetworkTab() },
+            Triple("sliders", "設定") { showSettings() }
         )
-        val toolColors = listOf(0xFFB08968, 0xFF5B8DEF, 0xFF42A5F5, 0xFF78909C, 0xFF5B8DEF, 0xFFF5A623, 0xFF26A69A, 0xFF29B6F6, 0xFF42A5F5)
-        tools.chunked(3).forEachIndexed { rowIdx, rowTools ->
+        val toolColors = listOf(0xFFB08968, 0xFF5B8DEF, 0xFF42A5F5, 0xFF78909C, 0xFF5B8DEF, 0xFFF5A623, 0xFF26A69A, 0xFF29B6F6, 0xFF42A5F5, 0xFF90A4AE)
+        tools.chunked(5).forEachIndexed { rowIdx, rowTools ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             rowTools.forEachIndexed { colIdx, (glyph, label, action) ->
-                val cell = iconCell(squareIcon(glyph, toolColors[rowIdx * 3 + colIdx].toInt(), 44), label, action)
+                val cell = iconCell(squareIcon(glyph, toolColors[rowIdx * 5 + colIdx].toInt(), 40), label, action)
                 row.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
             }
             toolCard.addView(row)
@@ -1532,7 +1537,28 @@ class MainActivity : AppCompatActivity() {
         drawerItem("領域分析ツール", "pie", 0xFF66BB6A.toInt()) { openSpecialTab("@analyzer") }
         drawerItem("テキストエディタ", "pencil", 0xFF42A5F5.toInt()) { openTextEditorFromMenu() }
         drawerItem("ゴミ箱", "trash", 0xFF78909C.toInt()) { openSpecialTab("@trash") }
+        drawerItem("クラウド", "cloud", 0xFF29B6F6.toInt()) { openSpecialTab(CLOUD_TAB) }
         drawerItem("ネットワーク", "network", 0xFF42A5F5.toInt()) { openNetworkTab() }
+        if (screen == Screen.BROWSE || screen == Screen.TRASH) {
+            drawerSection("操作")
+            if (screen == Screen.BROWSE) {
+                drawerItem("新規フォルダ", "folder", 0xFF3E8FE0.toInt()) { createNew(folder = true) }
+                drawerItem("新規ファイル", "doc", 0xFF3E8FE0.toInt()) { createNew(folder = false) }
+                drawerItem("並び替え", "sliders", 0xFF90A4AE.toInt()) { showSortDialog() }
+                drawerItem("新しいタブで開く", "folder", 0xFF3E8FE0.toInt()) { currentDir?.let { newTab(it.absolutePath) } }
+                val dir = currentDir
+                if (dir != null) {
+                    if (prefs.isBookmarked(dir.absolutePath)) {
+                        drawerItem("ブックマークを外す", "star", 0xFFF5A623.toInt()) { prefs.removeBookmark(dir.absolutePath); toast("ブックマークを外しました") }
+                    } else {
+                        drawerItem("ブックマークに追加", "star", 0xFFF5A623.toInt()) { prefs.addBookmark(dir.absolutePath); toast("ブックマークに追加しました") }
+                    }
+                }
+            }
+            if (screen == Screen.TRASH) {
+                drawerItem("ゴミ箱を空にする", "trash", 0xFF78909C.toInt()) { emptyTrashWithConfirm() }
+            }
+        }
         drawerSection("その他")
         drawerItem("設定", "sliders", 0xFF90A4AE.toInt()) { showSettings() }
     }
@@ -3074,6 +3100,20 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("すべてのツール")
             .setItems(tools.map { it.first }.toTypedArray()) { _, which -> tools[which].second() }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun emptyTrashWithConfirm() {
+        AlertDialog.Builder(this)
+            .setTitle("ゴミ箱を空にする")
+            .setMessage("ゴミ箱の中身をすべて完全に削除しますか？")
+            .setPositiveButton("空にする") { _, _ ->
+                workPool.execute {
+                    val n = Trash.emptyTrash(this)
+                    runOnUiThread { reloadTrash(); toast("${n} 件を削除しました") }
+                }
+            }
             .setNegativeButton("キャンセル", null)
             .show()
     }
