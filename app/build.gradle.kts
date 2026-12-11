@@ -11,8 +11,8 @@ android {
         applicationId = "com.narra.files"
         minSdk = 29
         targetSdk = 35
-        versionCode = 71
-        versionName = "0.12.3"
+        versionCode = 72
+        versionName = "0.12.4"
     }
 
     signingConfigs {
