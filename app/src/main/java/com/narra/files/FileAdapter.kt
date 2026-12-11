@@ -168,6 +168,12 @@ class FileAdapter(
         holder.sub.text = subtitleOf(file)
         holder.check.visibility = if (isSelected) View.VISIBLE else View.GONE
         holder.root.setBackgroundColor(if (isSelected) 0x331565C0 else Color.TRANSPARENT)
+        // 隠しファイル（名前が「.」始まり）は暗めに表示してひと目で分かるようにする
+        val dimAlpha = if (file.name.startsWith(".")) 0.45f else 1f
+        holder.icon.alpha = dimAlpha
+        holder.thumb.alpha = dimAlpha
+        holder.name.alpha = dimAlpha
+        holder.sub.alpha = dimAlpha
 
         holder.tile.background = null
         holder.icon.setImageBitmap(IconFactory.icon(holder.itemView.context, file))
