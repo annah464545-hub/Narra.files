@@ -1548,13 +1548,6 @@ class MainActivity : AppCompatActivity() {
         drawerItem("アプリ", "apps", 0xFF2BB3A3.toInt()) { openSpecialTab("@apps") }
         drawerItem("SNS", "sns", 0xFF26A69A.toInt()) { openSpecialTab("@sns") }
         drawerItem("圧縮済み", "zip", 0xFF5B8DEF.toInt()) { openSpecialTab("@cat:圧縮済み") }
-        drawerSection("ツール")
-        drawerItem("クリーナー", "sparkle", 0xFFB08968.toInt()) { openSpecialTab("@cleaner") }
-        drawerItem("領域分析ツール", "pie", 0xFF66BB6A.toInt()) { openSpecialTab("@analyzer") }
-        drawerItem("テキストエディタ", "pencil", 0xFF42A5F5.toInt()) { openTextEditorFromMenu() }
-        drawerItem("ゴミ箱", "trash", 0xFF78909C.toInt()) { openSpecialTab("@trash") }
-        drawerItem("クラウド", "cloud", 0xFF29B6F6.toInt()) { openSpecialTab(CLOUD_TAB) }
-        drawerItem("ネットワーク", "network", 0xFF42A5F5.toInt()) { openNetworkTab() }
         if (screen == Screen.BROWSE || screen == Screen.TRASH) {
             drawerSection("操作")
             if (screen == Screen.BROWSE) {
@@ -1575,6 +1568,13 @@ class MainActivity : AppCompatActivity() {
                 drawerItem("ゴミ箱を空にする", "trash", 0xFF78909C.toInt()) { emptyTrashWithConfirm() }
             }
         }
+        drawerSection("ツール")
+        drawerItem("クリーナー", "sparkle", 0xFFB08968.toInt()) { openSpecialTab("@cleaner") }
+        drawerItem("領域分析ツール", "pie", 0xFF66BB6A.toInt()) { openSpecialTab("@analyzer") }
+        drawerItem("テキストエディタ", "pencil", 0xFF42A5F5.toInt()) { openTextEditorFromMenu() }
+        drawerItem("ゴミ箱", "trash", 0xFF78909C.toInt()) { openSpecialTab("@trash") }
+        drawerItem("クラウド", "cloud", 0xFF29B6F6.toInt()) { openSpecialTab(CLOUD_TAB) }
+        drawerItem("ネットワーク", "network", 0xFF42A5F5.toInt()) { openNetworkTab() }
         drawerSection("その他")
         drawerItem("設定", "gear", 0xFF90A4AE.toInt()) { showSettings() }
     }
@@ -2849,11 +2849,34 @@ class MainActivity : AppCompatActivity() {
         val bookmarks = prefs.bookmarks().map { File(it) }.filter { it.exists() }
         if (bookmarks.isEmpty()) {
             panelContent.addView(TextView(this).apply {
-                text = "ブックマークはまだありません。フォルダを開いてメニューから追加できます。"
+                text = "ブックマークはまだありません。フォルダを開いて、☰の「操作」から追加できます。"
                 textSize = 13f
             })
         } else {
-            bookmarks.forEach { dir -> panelContent.addView(recentRow(dir) { openDir(dir) }) }
+            panelContent.addView(TextView(this).apply {
+                text = "右の×でブックマークを外せます。"
+                textSize = 13f
+            })
+            bookmarks.forEach { dir ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                row.addView(recentRow(dir) { openDir(dir) }, LinearLayout.LayoutParams(0, -2, 1f))
+                val removeBtn = FrameLayout(this).apply {
+                    contentDescription = "ブックマークを外す"
+                    background = selectableBg()
+                    isClickable = true
+                    setOnClickListener {
+                        prefs.removeBookmark(dir.absolutePath)
+                        toast("ブックマークを外しました")
+                        showBookmarks()
+                    }
+                    addView(PictoView(context, "close"), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+                }
+                row.addView(removeBtn, LinearLayout.LayoutParams(dp(44), dp(44)))
+                panelContent.addView(row)
+            }
         }
     }
 
