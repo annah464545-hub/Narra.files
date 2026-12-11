@@ -1251,16 +1251,13 @@ class MainActivity : AppCompatActivity() {
             Triple("download", "ダウンロード") { openDir(File(Environment.getExternalStorageDirectory(), "Download")) },
             Triple("star", "ブックマーク") { openSpecialTab("@bookmarks") },
             Triple("clock", "最近のファイル") { openSpecialTab("@recents") },
-            Triple("search", "検索") { showGlobalSearchDialog() },
-            Triple("pie", "領域分析") { openSpecialTab("@analyzer") },
-            Triple("network", "ネットワーク") { openNetworkTab() },
-            Triple("sliders", "すべてのツール") { showAllTools() }
+            Triple("network", "ネットワーク") { openNetworkTab() }
         )
-        val toolColors = listOf(0xFFB08968, 0xFF5B8DEF, 0xFF42A5F5, 0xFF78909C, 0xFF5B8DEF, 0xFFF5A623, 0xFF26A69A, 0xFF3E8FE0, 0xFF66BB6A, 0xFF42A5F5, 0xFF90A4AE)
-        tools.chunked(5).forEachIndexed { rowIdx, rowTools ->
+        val toolColors = listOf(0xFFB08968, 0xFF5B8DEF, 0xFF42A5F5, 0xFF78909C, 0xFF5B8DEF, 0xFFF5A623, 0xFF26A69A, 0xFF42A5F5)
+        tools.chunked(4).forEachIndexed { rowIdx, rowTools ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             rowTools.forEachIndexed { colIdx, (glyph, label, action) ->
-                val cell = iconCell(squareIcon(glyph, toolColors[rowIdx * 5 + colIdx].toInt(), 44), label, action)
+                val cell = iconCell(squareIcon(glyph, toolColors[rowIdx * 4 + colIdx].toInt(), 44), label, action)
                 row.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
             }
             toolCard.addView(row)
