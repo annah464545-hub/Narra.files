@@ -459,26 +459,36 @@ class MainActivity : AppCompatActivity() {
         selectionBar.addView(selectionLabel)
         val selRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val selRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        fun selBtn(row: LinearLayout, label: String, action: () -> Unit) {
-            val b = Button(this).apply {
-                text = label
-                setTextColor(Color.WHITE)
-                setBackgroundColor(Color.TRANSPARENT)
-                textSize = 13f
+        fun selBtn(row: LinearLayout, glyph: String, label: String, action: () -> Unit) {
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(2), dp(6), dp(2), dp(6))
+                isClickable = true
+                isFocusable = true
+                addView(PictoView(context, glyph), LinearLayout.LayoutParams(dp(26), dp(26)))
+                addView(TextView(context).apply {
+                    text = label
+                    textSize = 11f
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    setPadding(0, dp(3), 0, 0)
+                })
                 setOnClickListener { action() }
             }
-            row.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        selBtn(selRow1, "コピー") { setClipboard(move = false) }
-        selBtn(selRow1, "切り取り") { setClipboard(move = true) }
-        selBtn(selRow1, "削除") { deleteSelected() }
-        selBtn(selRow1, "閉じる") { clearSelection() }
-        selBtn(selRow2, "名前変更") { renameSelected() }
-        selBtn(selRow2, "圧縮") { zipSelected() }
-        selBtn(selRow2, "解凍") { extractSelected() }
-        selBtn(selRow2, "共有") { shareSelected() }
-        selBtn(selRow2, "送信") { sendSelectedToNearby() }
-        selBtn(selRow2, "詳細") { propertiesSelected() }
+        selBtn(selRow1, "copy", "コピー") { setClipboard(move = false) }
+        selBtn(selRow1, "cut", "切り取り") { setClipboard(move = true) }
+        selBtn(selRow1, "trash", "削除") { deleteSelected() }
+        selBtn(selRow1, "close", "閉じる") { clearSelection() }
+        selBtn(selRow2, "pencil", "名前変更") { renameSelected() }
+        selBtn(selRow2, "zip", "圧縮") { zipSelected() }
+        selBtn(selRow2, "unzip", "解凍") { extractSelected() }
+        selBtn(selRow2, "sns", "共有") { shareSelected() }
+        selBtn(selRow2, "send", "送信") { sendSelectedToNearby() }
+        selBtn(selRow2, "info", "詳細") { propertiesSelected() }
         selectionBar.addView(selRow1)
         selectionBar.addView(selRow2)
         root.addView(selectionBar, LinearLayout.LayoutParams(-1, -2))
@@ -1084,6 +1094,43 @@ class MainActivity : AppCompatActivity() {
                     canvas.drawCircle(62f * u, 30f * u, 8f * u, fill)
                     canvas.drawCircle(34f * u, 50f * u, 8f * u, fill)
                     canvas.drawCircle(54f * u, 70f * u, 8f * u, fill)
+                }
+                "copy" -> {
+                    canvas.drawRoundRect(android.graphics.RectF(34f * u, 34f * u, 82f * u, 86f * u), 6f * u, 6f * u, stroke)
+                    canvas.drawPath(path {
+                        moveTo(66f * u, 34f * u); lineTo(66f * u, 20f * u)
+                        arcTo(android.graphics.RectF(18f * u, 14f * u, 66f * u, 34f * u), 0f, -180f)
+                        lineTo(18f * u, 66f * u)
+                    }, stroke)
+                }
+                "cut" -> {
+                    canvas.drawCircle(26f * u, 74f * u, 12f * u, stroke)
+                    canvas.drawCircle(26f * u, 26f * u, 12f * u, stroke)
+                    canvas.drawLine(36f * u, 66f * u, 84f * u, 22f * u, stroke)
+                    canvas.drawLine(36f * u, 34f * u, 84f * u, 78f * u, stroke)
+                }
+                "close" -> {
+                    canvas.drawLine(24f * u, 24f * u, 76f * u, 76f * u, stroke)
+                    canvas.drawLine(76f * u, 24f * u, 24f * u, 76f * u, stroke)
+                }
+                "unzip" -> {
+                    canvas.drawPath(path {
+                        moveTo(42f * u, 86f * u); lineTo(58f * u, 86f * u); lineTo(58f * u, 48f * u)
+                        lineTo(74f * u, 48f * u); lineTo(50f * u, 24f * u); lineTo(26f * u, 48f * u)
+                        lineTo(42f * u, 48f * u); close()
+                    }, fill)
+                    canvas.drawRect(18f * u, 90f * u, 82f * u, 96f * u, fill)
+                }
+                "send" -> {
+                    canvas.drawPath(path {
+                        moveTo(12f * u, 50f * u); lineTo(88f * u, 14f * u); lineTo(62f * u, 88f * u)
+                        lineTo(48f * u, 60f * u); close()
+                    }, fill)
+                }
+                "info" -> {
+                    canvas.drawCircle(50f * u, 50f * u, 38f * u, stroke)
+                    canvas.drawCircle(50f * u, 30f * u, 6f * u, fill)
+                    canvas.drawLine(50f * u, 46f * u, 50f * u, 72f * u, stroke)
                 }
                 else -> canvas.drawCircle(50f * u, 50f * u, 30f * u, fill)
             }
