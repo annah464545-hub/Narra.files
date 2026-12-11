@@ -464,6 +464,7 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(dp(2), dp(6), dp(2), dp(6))
+                background = selectableBg()
                 isClickable = true
                 isFocusable = true
                 addView(PictoView(context, glyph), LinearLayout.LayoutParams(dp(26), dp(26)))
