@@ -285,12 +285,16 @@ class FileAdapter(
         appInfo.publicSourceDir = file.absolutePath
         val drawable = appInfo.loadIcon(pm)
         val size = 192
-        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = android.graphics.Canvas(bmp)
-        // アダプティブアイコンのマスク余白を相殺して、自前アイコンと同じ大きさに見せる
+        // アダプティブアイコンのマスク余白を相殺しつつ、はみ出した分は余白付きで縮めて収める
         val inset = -28
-        drawable.setBounds(inset, inset, size - inset, size - inset)
-        drawable.draw(canvas)
+        val render = size - inset * 2
+        val rendered = Bitmap.createBitmap(render, render, Bitmap.Config.ARGB_8888)
+        drawable.setBounds(0, 0, render, render)
+        drawable.draw(android.graphics.Canvas(rendered))
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val margin = 10
+        val scaled = Bitmap.createScaledBitmap(rendered, size - margin * 2, size - margin * 2, true)
+        android.graphics.Canvas(bmp).drawBitmap(scaled, margin.toFloat(), margin.toFloat(), null)
         return bmp
     }
 

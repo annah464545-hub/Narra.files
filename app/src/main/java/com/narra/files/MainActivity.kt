@@ -483,6 +483,7 @@ class MainActivity : AppCompatActivity() {
         selBtn(selRow1, "copy", "コピー") { setClipboard(move = false) }
         selBtn(selRow1, "cut", "切り取り") { setClipboard(move = true) }
         selBtn(selRow1, "trash", "削除") { deleteSelected() }
+        selBtn(selRow1, "eyeoff", "隠す") { hideSelected() }
         selBtn(selRow1, "close", "閉じる") { clearSelection() }
         selBtn(selRow2, "pencil", "名前変更") { renameSelected() }
         selBtn(selRow2, "zip", "圧縮") { zipSelected() }
@@ -1127,6 +1128,16 @@ class MainActivity : AppCompatActivity() {
                         moveTo(12f * u, 50f * u); lineTo(88f * u, 14f * u); lineTo(62f * u, 88f * u)
                         lineTo(48f * u, 60f * u); close()
                     }, fill)
+                }
+                "eyeoff" -> {
+                    canvas.drawPath(path {
+                        moveTo(10f * u, 50f * u)
+                        quadTo(50f * u, 16f * u, 90f * u, 50f * u)
+                        quadTo(50f * u, 84f * u, 10f * u, 50f * u)
+                        close()
+                    }, stroke)
+                    canvas.drawCircle(50f * u, 50f * u, 12f * u, fill)
+                    canvas.drawLine(18f * u, 84f * u, 82f * u, 16f * u, stroke)
                 }
                 "info" -> {
                     canvas.drawCircle(50f * u, 50f * u, 38f * u, stroke)
@@ -2452,6 +2463,46 @@ class MainActivity : AppCompatActivity() {
         } else {
             doDelete()
         }
+    }
+
+    /** 名前の先頭に「.」を付けて隠す／外して表示に戻す（複数選択可） */
+    private fun hideSelected() {
+        val files = selectedFiles()
+        if (files.isEmpty()) return
+        var hidden = 0
+        var shown = 0
+        var skipped = 0
+        val renamed = mutableListOf<Pair<File, File>>()
+        files.forEach { file ->
+            val isHidden = file.name.startsWith(".")
+            val newName = if (isHidden) file.name.drop(1) else "." + file.name
+            if (newName.isEmpty() || newName == ".") {
+                skipped++
+                return@forEach
+            }
+            val dest = File(file.parentFile, newName)
+            if (dest.exists() || !file.renameTo(dest)) {
+                skipped++
+            } else {
+                prefs.replaceRecentFile(file.absolutePath, dest.absolutePath)
+                renamed.add(file to dest)
+                if (isHidden) shown++ else hidden++
+            }
+        }
+        clearSelection()
+        if (screen == Screen.BROWSE) {
+            reload()
+        } else {
+            adapter.items = adapter.items.map { item ->
+                renamed.firstOrNull { it.first.absolutePath == item.absolutePath }?.second ?: item
+            }
+            adapter.notifyDataSetChanged()
+        }
+        val parts = mutableListOf<String>()
+        if (hidden > 0) parts.add("${hidden}件を隠しました")
+        if (shown > 0) parts.add("${shown}件を表示に戻しました")
+        if (skipped > 0) parts.add("${skipped}件はできませんでした")
+        toast(parts.joinToString("、").ifEmpty { "変更できませんでした" })
     }
 
     private fun renameSelected() {
