@@ -1732,7 +1732,7 @@ class MainActivity : AppCompatActivity() {
                     continue
                 }
                 scanByExt(child, exts, out, depth + 1, cancel)
-            } else if (Util.extOf(child) in exts) {
+            } else if (Util.extOf(child) in exts && !name.startsWith(".trashed-")) {
                 out.add(child)
             }
         }

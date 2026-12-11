@@ -97,6 +97,7 @@ object OriginBadge {
         if (segments.any {
                 it == "databases" || it == "backups" || it == "backup" || it == ".thumbnails"
             }) return true
+        if (lower.startsWith(".trashed-")) return true
         val ext = lower.substringAfterLast('.', "")
         if (ext.startsWith("crypt")) return true
         if (ext == "db" || ext == "bak" || ext == "db-journal" || ext == "wal" || ext == "shm" ||

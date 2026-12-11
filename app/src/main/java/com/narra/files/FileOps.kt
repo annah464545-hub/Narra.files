@@ -448,6 +448,7 @@ object FileOps {
             val children = dir.listFiles() ?: return
             for (child in children) {
                 if (cancel.get() || count >= 1000) return
+                if (child.name.startsWith(".trashed-")) continue
                 if (!showHidden && child.name.startsWith(".")) continue
                 if (child.name.lowercase().contains(q)) {
                     count++
