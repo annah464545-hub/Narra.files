@@ -381,13 +381,7 @@ class MainActivity : AppCompatActivity() {
             }
             topBar.addView(b, LinearLayout.LayoutParams(dp(42), dp(40)))
         }
-        topIconBtn("search", "検索") {
-            when {
-                screen == Screen.BROWSE -> showSearchDialog()
-                screen == Screen.PANEL && panelKind == "apps" -> showAppSearchDialog()
-                else -> showGlobalSearchDialog()
-            }
-        }
+        topIconBtn("search", "検索") { showScopedSearch() }
         topIconBtn("apps", "表示切り替え") { showViewMenu() }
         topIconBtn("sliders", "メニュー") { showMainMenu() }
         root.addView(topBar, LinearLayout.LayoutParams(-1, -2))
@@ -2764,6 +2758,78 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** ホーム以外では、いま見ている場所（フォルダ以下／カテゴリ／一覧）の中だけを検索する */
+    private fun showScopedSearch() {
+        when {
+            screen == Screen.BROWSE && currentDir != null -> showSearchDialog()
+            screen == Screen.PANEL && panelKind == "apps" -> showAppSearchDialog()
+            screen == Screen.CATEGORY -> filterListSearch("「$categoryTitle」の中を検索", adapter.items)
+            screen == Screen.SEARCH -> filterListSearch("検索結果の中を検索", adapter.items)
+            screen == Screen.TRASH -> filterListSearch("ゴミ箱の中を検索", adapter.items)
+            screen == Screen.PANEL && panelKind == "sns" -> snsSearch()
+            screen == Screen.PANEL && panelKind == "bookmarks" ->
+                filterListSearch("ブックマークの中を検索", prefs.bookmarks().map { File(it) }.filter { it.exists() })
+            screen == Screen.PANEL && panelKind == "recents" ->
+                filterListSearch("最近のファイルの中を検索", prefs.recentFiles().map { File(it) }.filter { it.exists() })
+            screen == Screen.PANEL && panelKind == "remote" -> remoteFilterSearch()
+            screen == Screen.PANEL && panelKind == "cleaner" -> filterListSearch("クリーナーの候補の中を検索", cleanerCache?.first ?: emptyList())
+            screen == Screen.HOME -> showGlobalSearchDialog()
+            else -> showGlobalSearchDialog()
+        }
+    }
+
+    private fun filterListSearch(title: String, base: List<File>) {
+        searchDialog(title, "ファイル名の一部") { q ->
+            if (q.isEmpty()) return@searchDialog
+            val results = base.filter { it.name.contains(q, ignoreCase = true) }
+            showSearchResults(results, q)
+        }
+    }
+
+    private fun snsSearch() {
+        searchDialog("SNSのファイルの中を検索", "ファイル名の一部") { q ->
+            if (q.isEmpty()) return@searchDialog
+            val (dialog, _) = showProgress("検索中") { }
+            workPool.execute {
+                val cached = snsCache
+                val map = if (cached != null && System.currentTimeMillis() - cached.second < 60_000) cached.first
+                else OriginBadge.collectSnsFiles(this).also { snsCache = it to System.currentTimeMillis() }
+                val results = map.values.flatten().filter { it.name.contains(q, ignoreCase = true) }
+                runOnUiThread {
+                    dialog.dismiss()
+                    showSearchResults(results, q)
+                }
+            }
+        }
+    }
+
+    private fun remoteFilterSearch() {
+        searchDialog("このフォルダの中を検索", "ファイル名の一部") { q ->
+            if (q.isEmpty()) return@searchDialog
+            val matched = remoteEntries.filter { it.name.contains(q, ignoreCase = true) }
+            renderRemote(matched)
+            toast("「$q」の検索結果：${matched.size}件（戻ると全件表示に戻ります）")
+        }
+    }
+
+    private fun showSearchResults(results: List<File>, query: String) {
+        searchQuery = query
+        screen = Screen.SEARCH
+        panelView.visibility = View.GONE
+        clearSelectionInternal()
+        titleView.text = "検索: $query"
+        homeView.visibility = View.GONE
+        recycler.visibility = View.VISIBLE
+        pathScroll.visibility = View.GONE
+        adapter.titleOf = { it.name }
+        adapter.subtitleOf = { f -> f.absolutePath }
+        adapter.items = results.sortedBy { it.name.lowercase() }
+        adapter.notifyDataSetChanged()
+        emptyView.text = "見つかりませんでした"
+        emptyView.visibility = if (results.isEmpty()) View.VISIBLE else View.GONE
+        refreshBars()
+    }
+
     private fun showSearchDialog() {
         val dir = currentDir ?: return
         searchDialog("「${dir.name}」の中を検索", "ファイル名の一部") { q ->
@@ -2923,7 +2989,7 @@ class MainActivity : AppCompatActivity() {
             "アプリ（APKバックアップ）" to { openSpecialTab("@apps") },
             "圧縮済み" to { openSpecialTab("@cat:圧縮済み") },
             "テキストエディタ" to { openTextEditorFromMenu() },
-            "検索" to { showGlobalSearchDialog() },
+            "検索" to { showScopedSearch() },
             "ブックマーク" to { openSpecialTab("@bookmarks") },
             "最近のファイル" to { openSpecialTab("@recents") },
             "ダウンロード" to { openDir(File(Environment.getExternalStorageDirectory(), "Download")) },
@@ -3662,7 +3728,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderRemote() {
+    private fun renderRemote(entries: List<RemoteEntry> = remoteEntries) {
         panelContent.removeAllViews()
         panelContent.addView(TextView(this).apply {
             text = "/$remotePath"
@@ -3684,14 +3750,14 @@ class MainActivity : AppCompatActivity() {
         })
         panelContent.addView(btnRow)
 
-        if (remoteEntries.isEmpty()) {
+        if (entries.isEmpty()) {
             panelContent.addView(TextView(this).apply {
                 text = "（空のフォルダです）"
                 textSize = 13f
                 setPadding(0, dp(10), 0, 0)
             })
         }
-        remoteEntries.forEach { entry ->
+        entries.forEach { entry ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
