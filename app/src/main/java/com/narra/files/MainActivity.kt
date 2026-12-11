@@ -3129,6 +3129,30 @@ class MainActivity : AppCompatActivity() {
             prefs.themeMode
         )
         layout.addView(themeSpinner)
+
+        // クラウド連携（Google Drive等）の登録に使う署名SHA-1
+        val sha1Text = try {
+            val info = packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+            val cert = info.signingInfo.apkContentsSigners[0].toByteArray()
+            val digest = java.security.MessageDigest.getInstance("SHA-1").digest(cert)
+            digest.joinToString(":") { "%02X".format(it) }
+        } catch (e: Exception) {
+            "取得できませんでした"
+        }
+        layout.addView(TextView(this).apply {
+            text = "署名SHA-1（タップでコピー）"
+            setPadding(0, dp(16), 0, dp(4))
+        })
+        layout.addView(TextView(this).apply {
+            text = sha1Text
+            textSize = 11f
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setOnClickListener {
+                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("SHA-1", sha1Text))
+                toast("SHA-1をコピーしました")
+            }
+        })
         settingsDialog = AlertDialog.Builder(this)
             .setTitle("設定（Narra Files v" + (try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }) + "）")
             .setView(layout)
