@@ -41,6 +41,7 @@ data class Conn(
     fun typeLabel(): String = when (type) {
         "smb" -> "SMB"
         "ftp" -> "FTP"
+        "drive" -> "Google Drive"
         else -> "WebDAV"
     }
 }
@@ -532,6 +533,7 @@ fun createRemoteClient(conn: Conn): RemoteClient = when (conn.type) {
         fallback
     }
     "ftp" -> FtpRemoteClient(conn)
+    "drive" -> DriveRemoteClient()
     else -> DavRemoteClient(conn)
 }
 

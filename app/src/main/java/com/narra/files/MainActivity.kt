@@ -28,6 +28,8 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
@@ -37,6 +39,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.gms.auth.api.identity.Identity
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
@@ -109,6 +112,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private var appsFilterRender: ((String) -> Unit)? = null
+    // Google Drive認可（同意画面が必要な場合に使う）
+    private var pendingDriveAuth: ((String) -> Unit)? = null
+    private val driveAuthLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val callback = pendingDriveAuth
+        pendingDriveAuth = null
+        if (result.resultCode == android.app.Activity.RESULT_OK && result.data != null) {
+            try {
+                val authResult = Identity.getAuthorizationClient(this)
+                    .getAuthorizationResultFromIntent(result.data!!)
+                val token = authResult.accessToken
+                if (token != null) {
+                    DriveSession.accessToken = token
+                    callback?.invoke(token)
+                } else {
+                    toastLong("Google Driveの認可が完了しませんでした")
+                }
+            } catch (e: Exception) {
+                toastLong("Google Driveの認可に失敗しました： ${e.message ?: e.javaClass.simpleName}")
+            }
+        } else {
+            toastLong("Google Driveの認可がキャンセルされました")
+        }
+    }
     private var remoteClient: RemoteClient? = null
     private var remoteConn: Conn? = null
     private var remotePath: String = ""
@@ -907,6 +935,8 @@ class MainActivity : AppCompatActivity() {
                     1 -> showSortDialog()
                     2 -> {
                         prefs.showHidden = !prefs.showHidden
+                        // カテゴリの保持分は古い表示条件のままなので捨てる（次に開いたとき探し直す）
+                        categoryCache.clear()
                         if (screen == Screen.BROWSE) reload()
                         toast(if (prefs.showHidden) "隠しファイルを表示します" else "隠しファイルを隠します")
                     }
@@ -1732,7 +1762,10 @@ class MainActivity : AppCompatActivity() {
                     continue
                 }
                 scanByExt(child, exts, out, depth + 1, cancel)
-            } else if (Util.extOf(child) in exts && !name.startsWith(".trashed-")) {
+            } else if (Util.extOf(child) in exts && !name.startsWith(".trashed-") &&
+                (prefs.showHidden || !name.startsWith("."))
+            ) {
+                // 隠しファイル表示がオフのときは、「隠す」で隠したファイルもカテゴリに出さない
                 out.add(child)
             }
         }
@@ -2484,13 +2517,26 @@ class MainActivity : AppCompatActivity() {
             }
         }
         clearSelection()
+        // 名前が変わったので、カテゴリの保持分（古いパスのまま）は捨てる
+        if (renamed.isNotEmpty()) categoryCache.clear()
         if (screen == Screen.BROWSE) {
             reload()
         } else {
-            adapter.items = adapter.items.map { item ->
-                renamed.firstOrNull { it.first.absolutePath == item.absolutePath }?.second ?: item
+            // 隠しファイル表示がオフなら、隠したファイルは一覧からも外す（表示に戻したものは残す）
+            fun applyRename(list: List<File>): List<File> = list.mapNotNull { item ->
+                val dest = renamed.firstOrNull { it.first.absolutePath == item.absolutePath }?.second
+                when {
+                    dest == null -> item
+                    !prefs.showHidden && dest.name.startsWith(".") -> null
+                    else -> dest
+                }
             }
+            adapter.items = applyRename(adapter.items)
             adapter.notifyDataSetChanged()
+            emptyView.visibility = if (adapter.items.isEmpty()) View.VISIBLE else View.GONE
+            if (screen == Screen.CATEGORY) {
+                categoryCache[categoryTitle] = Triple(adapter.items, adapter.items.size, System.currentTimeMillis())
+            }
         }
         val parts = mutableListOf<String>()
         if (hidden > 0) parts.add("${hidden}件を隠しました")
@@ -3227,6 +3273,7 @@ class MainActivity : AppCompatActivity() {
             .setOnDismissListener {
                 settingsDialog = null
                 // 「閉じる」以外（戻る等）で閉じても変更を保存する
+                if (prefs.showHidden != hiddenCb.isChecked) categoryCache.clear()
                 prefs.showHidden = hiddenCb.isChecked
                 prefs.dirsFirst = dirsFirstCb.isChecked
                 prefs.confirmDelete = confirmCb.isChecked
@@ -3463,7 +3510,7 @@ class MainActivity : AppCompatActivity() {
             }
             texts.addView(TextView(this).apply { text = conn.name; textSize = 15f; maxLines = 1 })
             texts.addView(TextView(this).apply {
-                text = "${conn.typeLabel()}  ·  ${conn.host}${if (conn.path.isNotEmpty()) "  ·  ${conn.path}" else ""}"
+                text = if (conn.type == "drive") "Google Drive  ·  Googleアカウントで接続" else "${conn.typeLabel()}  ·  ${conn.host}${if (conn.path.isNotEmpty()) "  ·  ${conn.path}" else ""}"
                 textSize = 12f
                 maxLines = 1
             })
@@ -3592,16 +3639,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun editConnection(existing: Conn?, prefill: Conn? = null) {
-        val types = arrayOf("SMB（Windows共有・NAS）", "FTP", "WebDAV（クラウド・NAS）")
-        val typeKeys = arrayOf("smb", "ftp", "dav")
+        val types = arrayOf("SMB（Windows共有・NAS）", "FTP", "WebDAV（クラウド・NAS）", "Google Drive")
+        val typeKeys = arrayOf("smb", "ftp", "dav", "drive")
         var typeIndex = (existing ?: prefill)?.let { typeKeys.indexOf(it.type).coerceAtLeast(0) } ?: 0
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
         }
-        fun field(label: String, value: String, hint: String = "", password: Boolean = false): EditText {
-            layout.addView(TextView(this).apply { text = label; textSize = 13f; setPadding(0, dp(8), 0, 0) })
+        // Google Drive選択時はサーバー用の入力欄を隠すための控え
+        val serverFieldViews = mutableListOf<View>()
+        var updateFieldVisibility: () -> Unit = { }
+        fun field(label: String, value: String, hint: String = "", password: Boolean = false, serverOnly: Boolean = false): EditText {
+            val labelView = TextView(this).apply { text = label; textSize = 13f; setPadding(0, dp(8), 0, 0) }
+            layout.addView(labelView)
             val et = EditText(this).apply {
                 setText(value)
                 this.hint = hint
@@ -3609,6 +3660,10 @@ class MainActivity : AppCompatActivity() {
                 if (password) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             }
             layout.addView(et)
+            if (serverOnly) {
+                serverFieldViews.add(labelView)
+                serverFieldViews.add(et)
+            }
             return et
         }
         val typeLabel = TextView(this).apply { text = "種類： ${types[typeIndex]}"; textSize = 14f }
@@ -3621,36 +3676,52 @@ class MainActivity : AppCompatActivity() {
                     .setItems(types) { _, which ->
                         typeIndex = which
                         typeLabel.text = "種類： ${types[typeIndex]}"
+                        updateFieldVisibility()
                     }
                     .show()
             }
         })
+        val driveHint = TextView(this).apply {
+            text = "Google Driveはホスト名などの入力は不要です。保存した後、接続をタップするとGoogleアカウントの認可画面が出ます。"
+            textSize = 13f
+            setPadding(0, dp(8), 0, 0)
+        }
+        layout.addView(driveHint)
         val nameEt = field("名前", existing?.name ?: prefill?.name ?: "", "例: 自宅NAS")
-        val hostEt = field("ホスト名 / IPアドレス", existing?.host ?: prefill?.host ?: "", "例: 192.168.1.10")
-        val portEt = field("ポート（空欄で標準）", (existing?.port ?: prefill?.port)?.takeIf { it > 0 }?.toString() ?: "", "SMB:445 FTP:21 WebDAV:80/443")
-        val userEt = field("ユーザー名（空欄でゲスト/匿名）", existing?.user ?: "")
-        val passEt = field("パスワード", existing?.pass ?: "", password = true)
-        val pathEt = field("共有名 / パス", existing?.path ?: prefill?.path ?: "", "SMBは共有フォルダ名、WebDAVは /dav/files/ のようなパス")
+        val hostEt = field("ホスト名 / IPアドレス", existing?.host ?: prefill?.host ?: "", "例: 192.168.1.10", serverOnly = true)
+        val portEt = field("ポート（空欄で標準）", (existing?.port ?: prefill?.port)?.takeIf { it > 0 }?.toString() ?: "", "SMB:445 FTP:21 WebDAV:80/443", serverOnly = true)
+        val userEt = field("ユーザー名（空欄でゲスト/匿名）", existing?.user ?: "", serverOnly = true)
+        val passEt = field("パスワード", existing?.pass ?: "", password = true, serverOnly = true)
+        val pathEt = field("共有名 / パス", existing?.path ?: prefill?.path ?: "", "SMBは共有フォルダ名、WebDAVは /dav/files/ のようなパス", serverOnly = true)
         val tlsCheck = CheckBox(this).apply {
             text = "HTTPSを使う（WebDAV）"
             isChecked = existing?.useTls ?: prefill?.useTls ?: false
         }
         layout.addView(tlsCheck)
+        serverFieldViews.add(tlsCheck)
+        updateFieldVisibility = {
+            val isDrive = typeKeys[typeIndex] == "drive"
+            serverFieldViews.forEach { it.visibility = if (isDrive) View.GONE else View.VISIBLE }
+            driveHint.visibility = if (isDrive) View.VISIBLE else View.GONE
+            if (!isDrive && hostEt.text.toString() == "drive") hostEt.setText("")
+        }
+        updateFieldVisibility()
 
         AlertDialog.Builder(this)
             .setTitle(if (existing == null) "接続を追加" else "接続を編集")
             .setView(ScrollView(this).apply { addView(layout) })
             .setPositiveButton("保存") { _, _ ->
+                val isDrive = typeKeys[typeIndex] == "drive"
                 val host = hostEt.text.toString().trim()
-                if (host.isEmpty()) {
+                if (host.isEmpty() && !isDrive) {
                     toast("ホスト名を入力してください")
                     return@setPositiveButton
                 }
                 val conn = Conn(
                     id = existing?.id ?: System.currentTimeMillis(),
                     type = typeKeys[typeIndex],
-                    name = nameEt.text.toString().trim().ifEmpty { host },
-                    host = host,
+                    name = nameEt.text.toString().trim().ifEmpty { if (isDrive) "Google Drive" else host },
+                    host = if (isDrive) "drive" else host,
                     port = portEt.text.toString().trim().toIntOrNull() ?: 0,
                     user = userEt.text.toString().trim(),
                     pass = passEt.text.toString(),
@@ -3668,6 +3739,45 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun connectRemote(conn: Conn) {
+        if (conn.type == "drive") {
+            DriveSession.appContext = applicationContext
+            authorizeDrive { doConnectRemote(conn) }
+            return
+        }
+        doConnectRemote(conn)
+    }
+
+    private fun authorizeDrive(onToken: (String) -> Unit) {
+        DriveSession.appContext = applicationContext
+        val client = Identity.getAuthorizationClient(this)
+        client.authorize(DriveSession.authorizationRequest())
+            .addOnSuccessListener { result ->
+                if (result.hasResolution()) {
+                    val pending = result.pendingIntent
+                    if (pending != null) {
+                        pendingDriveAuth = onToken
+                        driveAuthLauncher.launch(
+                            IntentSenderRequest.Builder(pending.intentSender).build()
+                        )
+                    } else {
+                        toastLong("Google Driveの認可画面を開けませんでした")
+                    }
+                } else {
+                    val token = result.accessToken
+                    if (token != null) {
+                        DriveSession.accessToken = token
+                        onToken(token)
+                    } else {
+                        toastLong("Google Driveの認可が完了しませんでした")
+                    }
+                }
+            }
+            .addOnFailureListener { e ->
+                toastLong("Google Driveの認可に失敗しました： ${e.message ?: e.javaClass.simpleName}")
+            }
+    }
+
+    private fun doConnectRemote(conn: Conn) {
         closeRemote()
         val (dialog, update) = showProgress("${conn.name} に接続中")
         workPool.execute {

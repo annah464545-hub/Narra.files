@@ -11,8 +11,8 @@ android {
         applicationId = "com.narra.files"
         minSdk = 29
         targetSdk = 35
-        versionCode = 85
-        versionName = "0.15.3"
+        versionCode = 87
+        versionName = "0.16.0"
     }
 
     signingConfigs {
@@ -72,6 +72,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.android.gms:play-services-auth:22.0.0")
+    implementation("com.google.android.gms:play-services-tasks:18.2.0")
     implementation("eu.agno3.jcifs:jcifs-ng:2.1.10") {
         exclude(group = "org.bouncycastle", module = "bcprov-jdk15on")
     }
