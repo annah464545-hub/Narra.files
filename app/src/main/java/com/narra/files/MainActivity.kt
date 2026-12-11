@@ -1143,6 +1143,22 @@ class MainActivity : AppCompatActivity() {
                 canvas.drawCircle(76f * u, 24f * u, 13f * u, fill)
                 canvas.drawCircle(76f * u, 76f * u, 13f * u, fill)
             }
+            "gear" -> {
+                    canvas.saveLayer(null, null)
+                    canvas.save()
+                    for (i in 0 until 8) {
+                        canvas.drawRoundRect(android.graphics.RectF(44f * u, 8f * u, 56f * u, 26f * u), 3f * u, 3f * u, fill)
+                        canvas.rotate(45f, 50f * u, 50f * u)
+                    }
+                    canvas.restore()
+                    canvas.drawCircle(50f * u, 50f * u, 26f * u, fill)
+                    val hole = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.FILL
+                        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
+                    }
+                    canvas.drawCircle(50f * u, 50f * u, 11f * u, hole)
+                    canvas.restore()
+                }
             "sliders" -> {
                     canvas.drawLine(16f * u, 30f * u, 84f * u, 30f * u, stroke)
                     canvas.drawLine(16f * u, 50f * u, 84f * u, 50f * u, stroke)
@@ -1366,7 +1382,7 @@ class MainActivity : AppCompatActivity() {
             Triple("clock", "最近のファイル") { openSpecialTab("@recents") },
             Triple("cloud", "クラウド") { openSpecialTab(CLOUD_TAB) },
             Triple("network", "ネットワーク") { openNetworkTab() },
-            Triple("sliders", "設定") { showSettings() }
+            Triple("gear", "設定") { showSettings() }
         )
         val toolColors = listOf(0xFFB08968, 0xFF5B8DEF, 0xFF42A5F5, 0xFF78909C, 0xFF5B8DEF, 0xFFF5A623, 0xFF26A69A, 0xFF29B6F6, 0xFF42A5F5, 0xFF90A4AE)
         tools.chunked(5).forEachIndexed { rowIdx, rowTools ->
@@ -1560,7 +1576,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         drawerSection("その他")
-        drawerItem("設定", "sliders", 0xFF90A4AE.toInt()) { showSettings() }
+        drawerItem("設定", "gear", 0xFF90A4AE.toInt()) { showSettings() }
     }
 
     private fun openDrawer() {
