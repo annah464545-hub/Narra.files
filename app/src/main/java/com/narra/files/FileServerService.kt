@@ -316,7 +316,7 @@ class FileServerService : Service() {
         try {
             nsdManager = getSystemService(NsdManager::class.java)
             val info = NsdServiceInfo().apply {
-                serviceName = "Narra Files (${Build.MODEL})"
+                serviceName = "Narra.Files (${Build.MODEL})"
                 serviceType = "_narra._tcp"
                 port = PORT
             }
@@ -354,7 +354,7 @@ class FileServerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return Notification.Builder(this, channelId)
-            .setContentTitle("Narra Files サーバー稼働中")
+            .setContentTitle("Narra.Files サーバー稼働中")
             .setContentText("$url  PIN: $pin")
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentIntent(openIntent)
@@ -399,8 +399,8 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
     private fun pinPage(): String = """
         <!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Narra Files</title></head><body style="font-family:sans-serif;max-width:480px;margin:40px auto;padding:0 16px">
-        <h2>Narra Files ファイル送信・受信</h2>
+        <title>Narra.Files</title></head><body style="font-family:sans-serif;max-width:480px;margin:40px auto;padding:0 16px">
+        <h2>Narra.Files ファイル送信・受信</h2>
         <p>端末に表示されている4桁のPINを入力してください。</p>
         <form method="get" action="/">
         <input name="pin" inputmode="numeric" maxlength="4" style="font-size:20px;padding:8px;width:120px" autofocus>
@@ -417,8 +417,8 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
         return """
         <!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Narra Files</title></head><body style="font-family:sans-serif;max-width:640px;margin:24px auto;padding:0 16px">
-        <h2>Narra Files ファイル送信・受信</h2>
+        <title>Narra.Files</title></head><body style="font-family:sans-serif;max-width:640px;margin:24px auto;padding:0 16px">
+        <h2>Narra.Files ファイル送信・受信</h2>
         ${if (message.isNotEmpty()) "<p style=\"background:#e3f2fd;padding:10px;border-radius:8px\">${escapeHtml(message)}</p>" else ""}
         <h3>この端末へファイルを送る</h3>
         <form id="uploadForm">
@@ -455,7 +455,7 @@ class NarraHttpServer(port: Int, private val shareDir: File, private val pin: St
         val tempFiles = HashMap<String, String>()
         return try {
             session.parseBody(tempFiles)
-            val sender = session.parameters["sender"]?.firstOrNull() ?: "Narra Files"
+            val sender = session.parameters["sender"]?.firstOrNull() ?: "Narra.Files"
             val count = session.parameters["count"]?.firstOrNull()?.toIntOrNull() ?: 0
             val names = (0 until count).map { i ->
                 val enc = session.parameters["name$i"]?.firstOrNull() ?: ""

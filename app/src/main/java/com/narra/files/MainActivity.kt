@@ -383,7 +383,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(0xFF1565C0.toInt())
         }
         titleView = TextView(this).apply {
-            text = "Narra Files"
+            text = "Narra.Files"
             setTextColor(Color.WHITE)
             textSize = 16f
             setPadding(dp(4), dp(4), dp(4), dp(4))
@@ -971,7 +971,7 @@ class MainActivity : AppCompatActivity() {
         currentDir = null
         setActiveTabPath(null)
         clearSelectionInternal()
-        titleView.text = "Narra Files"
+        titleView.text = "Narra.Files"
         pathScroll.visibility = View.GONE
         homeView.visibility = View.VISIBLE
         recycler.visibility = View.GONE
@@ -1505,7 +1505,7 @@ class MainActivity : AppCompatActivity() {
     private fun buildDrawer() {
         drawerPanel.removeAllViews()
         drawerPanel.addView(TextView(this).apply {
-            text = "Narra Files"
+            text = "Narra.Files"
             textSize = 20f
             setPadding(dp(16), dp(18), dp(16), dp(10))
         })
@@ -3351,7 +3351,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
         settingsDialog = AlertDialog.Builder(this)
-            .setTitle("設定（Narra Files v" + (try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }) + "）")
+            .setTitle("設定（Narra.Files v" + (try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }) + "）")
             .setView(layout)
             .setPositiveButton("閉じる", null)
             .setOnDismissListener {
@@ -3503,9 +3503,9 @@ class MainActivity : AppCompatActivity() {
         val receiveMode = prefs.receiveMode
         panelContent.addView(TextView(this).apply {
             text = when (receiveMode) {
-                1 -> "常時待機中です。アプリを閉じていても、近くのNarra FilesやPCのブラウザからファイルを受け取れます。受信したファイルは Download/NarraShare に保存されます。待機の仕方は設定の「受信サーバー」で変えられます。"
-                2 -> "手動起動です。下のボタンでサーバーを起動すると、近くのNarra FilesやPCのブラウザからファイルを受け取れます。受信したファイルは Download/NarraShare に保存されます。待機の仕方は設定の「受信サーバー」で変えられます。"
-                else -> "自動待機中です。アプリを開いている間、近くのNarra FilesやPCのブラウザからファイルを受け取れます。受信したファイルは Download/NarraShare に保存されます。待機の仕方は設定の「受信サーバー」で変えられます。"
+                1 -> "常時待機中です。アプリを閉じていても、近くのNarra.FilesやPCのブラウザからファイルを受け取れます。受信したファイルは Download/NarraShare に保存されます。待機の仕方は設定の「受信サーバー」で変えられます。"
+                2 -> "手動起動です。下のボタンでサーバーを起動すると、近くのNarra.FilesやPCのブラウザからファイルを受け取れます。受信したファイルは Download/NarraShare に保存されます。待機の仕方は設定の「受信サーバー」で変えられます。"
+                else -> "自動待機中です。アプリを開いている間、近くのNarra.FilesやPCのブラウザからファイルを受け取れます。受信したファイルは Download/NarraShare に保存されます。待機の仕方は設定の「受信サーバー」で変えられます。"
             }
             textSize = 13f
         })
@@ -3725,7 +3725,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(10), 0, 0)
         })
         val pendingText = TextView(this).apply {
-            text = "近くのNarra Filesから送信されると、ここに確認が表示されます。"
+            text = "近くのNarra.Filesから送信されると、ここに確認が表示されます。"
             textSize = 13f
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, 0)
@@ -3770,7 +3770,7 @@ class MainActivity : AppCompatActivity() {
                             pendingText.text = if (FileServerService.lastReceivedCount > 0) {
                                 "${FileServerService.lastReceivedCount} 件を受け取りました（Download/NarraShare）"
                             } else {
-                                "近くのNarra Filesから送信されると、ここに確認が表示されます。"
+                                "近くのNarra.Filesから送信されると、ここに確認が表示されます。"
                             }
                             pendingButtons.visibility = View.GONE
                         }
@@ -4458,7 +4458,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(10), dp(16), dp(10))
         }
         layout.addView(TextView(this).apply {
-            text = "送信先で Narra Files のサーバーを起動しておいてください。見つかった端末をタップすると送信します。"
+            text = "送信先で Narra.Files のサーバーを起動しておいてください。見つかった端末をタップすると送信します。"
             textSize = 13f
         })
         layout.addView(listView)
@@ -4576,7 +4576,7 @@ class MainActivity : AppCompatActivity() {
                     .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                     .build()
                 val builder = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
-                builder.addFormDataPart("sender", "Narra Files (${android.os.Build.MODEL})")
+                builder.addFormDataPart("sender", "Narra.Files (${android.os.Build.MODEL})")
                 builder.addFormDataPart("count", files.size.toString())
                 files.forEachIndexed { index, file ->
                     builder.addFormDataPart("name$index", java.net.URLEncoder.encode(file.name, "UTF-8"))
