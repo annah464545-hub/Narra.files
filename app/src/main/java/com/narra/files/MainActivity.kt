@@ -75,6 +75,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val NETWORK_TAB = "@network"
+        private const val CLOUD_TAB = "@cloud"
 
         // アプリ全体の前面/背面を数える監視（ビューアやエディタを開いても自動待機を止めないため）。
         // MainActivity単体のonStopで止めると、画像ビューア等を開いただけで受信待機が落ちていた。
@@ -644,6 +645,7 @@ class MainActivity : AppCompatActivity() {
     private fun tabLabel(path: String?): String = when {
         path == null -> "ホーム"
         path == NETWORK_TAB -> "ネットワーク"
+        path == CLOUD_TAB -> "クラウド"
         path == "@trash" -> "ゴミ箱"
         path == "@apps" -> "アプリ"
         path == "@analyzer" -> "領域分析"
@@ -716,6 +718,14 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
+        if (path == CLOUD_TAB) {
+            if (remoteClient != null && remoteConn?.type == "drive") {
+                panelKind = "remote"
+                showPanel(remoteConn?.name ?: "クラウド")
+                renderRemote()
+            } else showCloud()
+            return
+        }
         if (path == NETWORK_TAB) {
             // ネットワークタブに戻ったときは、離れる前の状態（リモート閲覧中／LAN検索結果）を復元する
             when {
@@ -739,6 +749,7 @@ class MainActivity : AppCompatActivity() {
     // そのタブの最上位の画面を表示しているか（戻るでタブを離れる判定に使う）
     private fun isTabTopScreen(path: String?): Boolean = when {
         path == NETWORK_TAB -> screen == Screen.PANEL && panelKind == "network"
+        path == CLOUD_TAB -> screen == Screen.PANEL && panelKind == "cloud"
         path == "@trash" -> screen == Screen.TRASH
         path == "@apps" -> screen == Screen.PANEL && panelKind == "apps"
         path == "@analyzer" -> screen == Screen.PANEL && panelKind == "analyzer"
@@ -876,6 +887,8 @@ class MainActivity : AppCompatActivity() {
             val showing = when {
                 path == NETWORK_TAB -> screen == Screen.PANEL &&
                     (panelKind == "network" || panelKind == "remote" || panelKind == "lan")
+                path == CLOUD_TAB -> screen == Screen.PANEL &&
+                    (panelKind == "cloud" || panelKind == "remote")
                 isSpecialTab(path) -> isTabTopScreen(path)
                 path == null -> screen == Screen.HOME
                 else -> screen == Screen.BROWSE && currentDir?.absolutePath == path
@@ -902,6 +915,10 @@ class MainActivity : AppCompatActivity() {
         // SNSタブを閉じたら、開いていたSNSの表示もリセットする（次に開くときは一覧から）
         if (tabs[index] == "@sns" || tabs[index]?.startsWith("@sns:") == true) setSnsDetail(null)
         // ネットワークタブを閉じたら、接続中のリモートも切断する
+        if (tabs[index] == CLOUD_TAB && remoteConn?.type == "drive") {
+            closeRemote()
+            if (panelKind == "remote") panelKind = "cloud"
+        }
         if (tabs[index] == NETWORK_TAB) {
             closeRemote()
             lanFound = emptyList()
@@ -1097,6 +1114,15 @@ class MainActivity : AppCompatActivity() {
                         moveTo(12f * u, 28f * u); lineTo(40f * u, 28f * u); lineTo(50f * u, 40f * u)
                         lineTo(88f * u, 40f * u); lineTo(88f * u, 78f * u); lineTo(12f * u, 78f * u); close()
                     }, fill)
+                }
+                "cloud" -> {
+                    canvas.drawPath(path {
+                        moveTo(28f * u, 74f * u)
+                        arcTo(android.graphics.RectF(12f * u, 48f * u, 44f * u, 80f * u), 90f, 180f, false)
+                        arcTo(android.graphics.RectF(30f * u, 22f * u, 74f * u, 62f * u), 180f, 180f, false)
+                        arcTo(android.graphics.RectF(58f * u, 44f * u, 92f * u, 76f * u), 270f, 180f, false)
+                        close()
+                    }, stroke)
                 }
                 "network" -> {
                 canvas.drawLine(50f * u, 28f * u, 24f * u, 72f * u, stroke)
@@ -1334,13 +1360,14 @@ class MainActivity : AppCompatActivity() {
             Triple("download", "ダウンロード") { openDir(File(Environment.getExternalStorageDirectory(), "Download")) },
             Triple("star", "ブックマーク") { openSpecialTab("@bookmarks") },
             Triple("clock", "最近のファイル") { openSpecialTab("@recents") },
+            Triple("cloud", "クラウド") { openSpecialTab(CLOUD_TAB) },
             Triple("network", "ネットワーク") { openNetworkTab() }
         )
-        val toolColors = listOf(0xFFB08968, 0xFF5B8DEF, 0xFF42A5F5, 0xFF78909C, 0xFF5B8DEF, 0xFFF5A623, 0xFF26A69A, 0xFF42A5F5)
-        tools.chunked(4).forEachIndexed { rowIdx, rowTools ->
+        val toolColors = listOf(0xFFB08968, 0xFF5B8DEF, 0xFF42A5F5, 0xFF78909C, 0xFF5B8DEF, 0xFFF5A623, 0xFF26A69A, 0xFF29B6F6, 0xFF42A5F5)
+        tools.chunked(3).forEachIndexed { rowIdx, rowTools ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             rowTools.forEachIndexed { colIdx, (glyph, label, action) ->
-                val cell = iconCell(squareIcon(glyph, toolColors[rowIdx * 4 + colIdx].toInt(), 44), label, action)
+                val cell = iconCell(squareIcon(glyph, toolColors[rowIdx * 3 + colIdx].toInt(), 44), label, action)
                 row.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
             }
             toolCard.addView(row)
@@ -3040,6 +3067,7 @@ class MainActivity : AppCompatActivity() {
             "最近のファイル" to { openSpecialTab("@recents") },
             "ダウンロード" to { openDir(File(Environment.getExternalStorageDirectory(), "Download")) },
             "ゴミ箱" to { openSpecialTab("@trash") },
+            "クラウド" to { openSpecialTab(CLOUD_TAB) },
             "ネットワーク" to { openNetworkTab() },
             "設定" to { showSettings() }
         )
@@ -3329,6 +3357,80 @@ class MainActivity : AppCompatActivity() {
         renderNetwork()
     }
 
+    private fun showCloud() {
+        panelKind = "cloud"
+        showPanel("クラウド")
+        renderCloud()
+    }
+
+    private fun renderCloud() {
+        panelContent.removeAllViews()
+        panelSectionTitle("クラウドストレージ")
+        panelContent.addView(TextView(this).apply {
+            text = "Google Driveなどのクラウドストレージに接続します。接続をタップするとGoogleアカウントの認可画面が出て、ファイルの一覧・ダウンロード・アップロードができます。"
+            textSize = 13f
+        })
+        val conns = ConnStore.load(this).filter { it.type == "drive" }
+        if (conns.isEmpty()) {
+            panelContent.addView(TextView(this).apply {
+                text = "接続先がまだありません。下のボタンからGoogle Driveを追加してください。"
+                textSize = 13f
+                setPadding(0, dp(8), 0, 0)
+            })
+        }
+        conns.forEach { conn ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+                background = selectableBg()
+                isClickable = true
+                setOnClickListener { connectRemote(conn) }
+                setOnLongClickListener {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle(conn.name)
+                        .setItems(arrayOf("編集", "削除")) { _, which ->
+                            when (which) {
+                                0 -> editConnection(conn, cloudOnly = true)
+                                1 -> {
+                                    val list = ConnStore.load(this@MainActivity)
+                                    list.removeAll { it.id == conn.id }
+                                    ConnStore.save(this@MainActivity, list)
+                                    renderCloud()
+                                }
+                            }
+                        }
+                        .show()
+                    true
+                }
+            }
+            val iconBg = FrameLayout(this).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(0xFF29B6F6.toInt())
+                }
+                addView(PictoView(context, "cloud"), FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
+            }
+            row.addView(iconBg, LinearLayout.LayoutParams(dp(44), dp(44)))
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), 0, 0, 0)
+            }
+            texts.addView(TextView(this).apply { text = conn.name; textSize = 15f; maxLines = 1 })
+            texts.addView(TextView(this).apply {
+                text = "Google Drive  ·  Googleアカウントで接続"
+                textSize = 12f
+                maxLines = 1
+            })
+            row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+            panelContent.addView(row)
+        }
+        panelContent.addView(Button(this).apply {
+            text = "Google Driveを追加"
+            setOnClickListener { editConnection(null, cloudOnly = true) }
+        })
+    }
+
     private fun panelSectionTitle(text: String) {
         panelContent.addView(TextView(this).apply {
             this.text = text
@@ -3463,10 +3565,10 @@ class MainActivity : AppCompatActivity() {
         })
 
         panelSectionTitle("接続先（SMB / FTP / WebDAV）")
-        val conns = ConnStore.load(this)
+        val conns = ConnStore.load(this).filter { it.type != "drive" }
         if (conns.isEmpty()) {
             panelContent.addView(TextView(this).apply {
-                text = "接続先がまだありません。下のボタンから追加してください。クラウドストレージはWebDAV対応サービス（Nextcloudなど）に接続できます。"
+                text = "接続先がまだありません。下のボタンから追加してください。Google Driveはホームの「クラウド」から接続できます。WebDAV対応のクラウド（Nextcloudなど）はこちらから追加できます。"
                 textSize = 13f
             })
         }
@@ -3638,9 +3740,9 @@ class MainActivity : AppCompatActivity() {
         handler.post(poll)
     }
 
-    private fun editConnection(existing: Conn?, prefill: Conn? = null) {
-        val types = arrayOf("SMB（Windows共有・NAS）", "FTP", "WebDAV（クラウド・NAS）", "Google Drive")
-        val typeKeys = arrayOf("smb", "ftp", "dav", "drive")
+    private fun editConnection(existing: Conn?, prefill: Conn? = null, cloudOnly: Boolean = false) {
+        val types = if (cloudOnly) arrayOf("Google Drive") else arrayOf("SMB（Windows共有・NAS）", "FTP", "WebDAV（クラウド・NAS）")
+        val typeKeys = if (cloudOnly) arrayOf("drive") else arrayOf("smb", "ftp", "dav")
         var typeIndex = (existing ?: prefill)?.let { typeKeys.indexOf(it.type).coerceAtLeast(0) } ?: 0
 
         val layout = LinearLayout(this).apply {
@@ -3732,7 +3834,7 @@ class MainActivity : AppCompatActivity() {
                 list.removeAll { it.id == conn.id }
                 list.add(conn)
                 ConnStore.save(this, list)
-                renderNetwork()
+                if (panelKind == "cloud") renderCloud() else renderNetwork()
             }
             .setNegativeButton("キャンセル", null)
             .show()
@@ -4594,8 +4696,9 @@ class MainActivity : AppCompatActivity() {
                     remotePath = parentRemote(remotePath)
                     loadRemote()
                 } else {
+                    val wasDrive = remoteConn?.type == "drive"
                     closeRemote()
-                    showNetwork()
+                    if (wasDrive) showCloud() else showNetwork()
                 }
             }
             // 一覧系の画面から戻るときは、ホームで上書きせずアクティブなタブの場所に戻る
