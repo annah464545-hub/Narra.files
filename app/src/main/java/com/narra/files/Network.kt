@@ -29,14 +29,18 @@ import java.util.concurrent.TimeUnit
 
 data class Conn(
     val id: Long,
-    val type: String, // smb / ftp / dav
+    val type: String, // smb / ftp / dav / drive / dropbox / onedrive / s3
     val name: String,
     val host: String,
     val port: Int,
     val user: String,
     val pass: String,
     val path: String,
-    val useTls: Boolean
+    val useTls: Boolean,
+    // 追加情報。dav: "cloud" ならクラウド画面の接続（空ならネットワーク画面）。
+    // s3: リージョン（host=エンドポイントURL, path=バケット名,
+    //     user=アクセスキーID, pass=シークレットアクセスキー）。
+    val extra: String = ""
 ) {
     fun typeLabel(): String = when (type) {
         "smb" -> "SMB"
@@ -44,8 +48,16 @@ data class Conn(
         "drive" -> "Google Drive"
         "dropbox" -> "Dropbox"
         "onedrive" -> "OneDrive"
+        "s3" -> "S3互換"
         else -> "WebDAV"
     }
+
+    // クラウド画面に属する接続か（タブ所有権の判定に使う）。
+    // WebDAVは extra="cloud" のものだけクラウド扱いし、NAS等の既存WebDAVは
+    // ネットワーク画面のままにする。
+    fun isCloudConn(): Boolean =
+        type == "drive" || type == "dropbox" || type == "onedrive" || type == "s3" ||
+            (type == "dav" && extra == "cloud")
 }
 
 object ConnStore {
@@ -63,7 +75,8 @@ object ConnStore {
                         type = p[1], name = p[2], host = p[3],
                         port = p[4].toIntOrNull() ?: 0,
                         user = p[5], pass = p[6], path = p[7],
-                        useTls = p[8] == "1"
+                        useTls = p[8] == "1",
+                        extra = if (p.size >= 10) p[9] else ""
                     )
                 )
             }
@@ -75,7 +88,8 @@ object ConnStore {
         val raw = list.joinToString("\n") { c ->
             listOf(
                 c.id.toString(), c.type, c.name.replace("\t", " "), c.host,
-                c.port.toString(), c.user, c.pass, c.path, if (c.useTls) "1" else "0"
+                c.port.toString(), c.user, c.pass, c.path, if (c.useTls) "1" else "0",
+                c.extra.replace("\t", " ")
             ).joinToString("\t")
         }
         sp(ctx).edit().putString("connections", raw).apply()
@@ -106,7 +120,7 @@ fun joinRemote(base: String, path: String): String {
 
 fun parentRemote(path: String): String = path.trim('/').substringBeforeLast('/', "")
 
-private fun copyStream(input: java.io.InputStream, output: java.io.OutputStream, total: Long, progress: (Long, Long) -> Unit) {
+internal fun copyStream(input: java.io.InputStream, output: java.io.OutputStream, total: Long, progress: (Long, Long) -> Unit) {
     val buf = ByteArray(64 * 1024)
     var done = 0L
     while (true) {
@@ -538,6 +552,7 @@ fun createRemoteClient(conn: Conn): RemoteClient = when (conn.type) {
     "drive" -> DriveRemoteClient()
     "dropbox" -> DropboxRemoteClient(conn.id)
     "onedrive" -> OneDriveRemoteClient(conn.id)
+    "s3" -> S3RemoteClient(conn)
     else -> DavRemoteClient(conn)
 }
 

@@ -263,7 +263,7 @@ class MainActivity : AppCompatActivity() {
                 "recents" -> openSpecialTab("@recents")
                 "sns" -> openSpecialTab("@sns")
                 "cloud" -> openSpecialTab(CLOUD_TAB)
-                "remote" -> if (savedInstanceState?.getString("remoteType") in CLOUD_TYPES) openSpecialTab(CLOUD_TAB) else openNetworkTab()
+                "remote" -> if (savedInstanceState?.getString("remoteType") == "cloud") openSpecialTab(CLOUD_TAB) else openNetworkTab()
                 "network", "lan" -> openNetworkTab()
                 else -> showHome()
             }
@@ -363,7 +363,7 @@ class MainActivity : AppCompatActivity() {
         outState.putString("snsPkg", snsDetailPkg)
         outState.putString("catExts", categoryExts.joinToString(","))
         outState.putString("panelKind", panelKind)
-        outState.putString("remoteType", remoteConn?.type ?: "")
+        outState.putString("remoteType", if (remoteConn?.isCloudConn() == true) "cloud" else "network")
     }
 
     private fun applyTheme() {
@@ -725,7 +725,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (path == CLOUD_TAB) {
-            if (remoteClient != null && remoteConn?.type in CLOUD_TYPES) {
+            if (remoteClient != null && remoteConn?.isCloudConn() == true) {
                 panelKind = "remote"
                 showPanel(remoteConn?.name ?: "クラウド")
                 renderRemote()
@@ -735,7 +735,7 @@ class MainActivity : AppCompatActivity() {
         if (path == NETWORK_TAB) {
             // ネットワークタブに戻ったときは、離れる前の状態（リモート閲覧中／LAN検索結果）を復元する
             when {
-                remoteClient != null && remoteConn?.type !in CLOUD_TYPES -> {
+                remoteClient != null && remoteConn?.isCloudConn() != true -> {
                     panelKind = "remote"
                     showPanel(remoteConn?.name ?: "ネットワーク")
                     renderRemote()
@@ -893,10 +893,10 @@ class MainActivity : AppCompatActivity() {
             val showing = when {
                 path == NETWORK_TAB -> screen == Screen.PANEL &&
                     (panelKind == "network" || panelKind == "lan" ||
-                        (panelKind == "remote" && remoteConn?.type !in CLOUD_TYPES))
+                        (panelKind == "remote" && remoteConn?.isCloudConn() != true))
                 path == CLOUD_TAB -> screen == Screen.PANEL &&
                     (panelKind == "cloud" ||
-                        (panelKind == "remote" && remoteConn?.type in CLOUD_TYPES))
+                        (panelKind == "remote" && remoteConn?.isCloudConn() == true))
                 isSpecialTab(path) -> isTabTopScreen(path)
                 path == null -> screen == Screen.HOME
                 else -> screen == Screen.BROWSE && currentDir?.absolutePath == path
@@ -923,15 +923,15 @@ class MainActivity : AppCompatActivity() {
         // SNSタブを閉じたら、開いていたSNSの表示もリセットする（次に開くときは一覧から）
         if (tabs[index] == "@sns" || tabs[index]?.startsWith("@sns:") == true) setSnsDetail(null)
         // ネットワークタブを閉じたら、接続中のリモートも切断する
-        if (tabs[index] == CLOUD_TAB && remoteConn?.type in CLOUD_TYPES) {
+        if (tabs[index] == CLOUD_TAB && remoteConn?.isCloudConn() == true) {
             closeRemote()
             if (panelKind == "remote") panelKind = "cloud"
         }
         if (tabs[index] == NETWORK_TAB) {
-            if (remoteConn?.type !in CLOUD_TYPES) closeRemote()
+            if (remoteConn?.isCloudConn() != true) closeRemote()
             lanFound = emptyList()
             lanScanned = false
-            if ((panelKind == "remote" && remoteConn?.type !in CLOUD_TYPES) || panelKind == "lan") panelKind = "network"
+            if ((panelKind == "remote" && remoteConn?.isCloudConn() != true) || panelKind == "lan") panelKind = "network"
         }
         tabs.removeAt(index)
         // 閉じたタブより後ろのタブは番号が1つずれるので、アクティブも合わせてずらす
@@ -3450,10 +3450,10 @@ class MainActivity : AppCompatActivity() {
         panelContent.removeAllViews()
         panelSectionTitle("クラウドストレージ")
         panelContent.addView(TextView(this).apply {
-            text = "Google Drive、Dropbox、OneDriveなどのクラウドストレージに接続します。接続をタップすると各サービスのアカウント認可画面が出て、ファイルの一覧・ダウンロード・アップロードができます。"
+            text = "Google Drive、Dropbox、OneDrive、WebDAV対応クラウド、S3互換ストレージに接続します。接続をタップするとファイルの一覧・ダウンロード・アップロードができます（Drive・Dropbox・OneDriveは初回にアカウント認可画面が出ます）。"
             textSize = 13f
         })
-        val conns = ConnStore.load(this).filter { it.type in CLOUD_TYPES }
+        val conns = ConnStore.load(this).filter { it.isCloudConn() }
         if (conns.isEmpty()) {
             panelContent.addView(TextView(this).apply {
                 text = "接続先がまだありません。下のボタンからクラウドストレージを追加してください。"
@@ -3505,6 +3505,8 @@ class MainActivity : AppCompatActivity() {
                 text = when (conn.type) {
                     "dropbox" -> "Dropbox  ·  Dropboxアカウントで接続"
                     "onedrive" -> "OneDrive  ·  Microsoftアカウントで接続"
+                    "dav" -> "WebDAV  ·  ${conn.host}"
+                    "s3" -> "S3互換  ·  バケット ${conn.path}"
                     else -> "Google Drive  ·  Googleアカウントで接続"
                 }
                 textSize = 12f
@@ -3525,6 +3527,62 @@ class MainActivity : AppCompatActivity() {
             text = "OneDriveを追加"
             setOnClickListener { editConnection(null, cloudOnly = true, initialType = "onedrive") }
         })
+        panelContent.addView(Button(this).apply {
+            text = "WebDAVクラウドを追加"
+            setOnClickListener { showWebDavPresetPicker() }
+        })
+        panelContent.addView(Button(this).apply {
+            text = "S3互換ストレージを追加"
+            setOnClickListener { editConnection(null, cloudOnly = true, initialType = "s3") }
+        })
+    }
+
+    // WebDAV対応クラウドのプリセット。サーバーURLは公式情報で確認済みのものだけ入れる。
+    // BoxはWebDAVが2023-04-28に終了しているため入れていない。
+    private fun showWebDavPresetPicker() {
+        // 名前 / ホスト / パス / 案内文
+        val presets = listOf(
+            listOf(
+                "InfiniCLOUD", "", "dav",
+                "InfiniCLOUDのマイページで「アプリ接続」を有効にし、表示される接続URLのホスト名（例: ○○.infini-cloud.net）をホスト欄に入力してください。パスは dav のままです。パスワードはアカウントのものではなく、WebDAV専用パスワードを使います。"
+            ),
+            listOf(
+                "Koofr", "app.koofr.net", "dav/Koofr",
+                "ユーザー名はKoofrのメールアドレスです。パスワードは、KoofrのWebアプリで発行するアプリ専用パスワードが必須です（通常のパスワードでは接続できません）。"
+            ),
+            listOf(
+                "pCloud（US）", "webdav.pcloud.com", "",
+                "ユーザー名はpCloudのメールアドレスです。WebDAVは有料プランのみ利用でき、2段階認証を有効にしていると接続できない場合があります。EUリージョンのアカウントは pCloud（EU）を選んでください。"
+            ),
+            listOf(
+                "pCloud（EU）", "ewebdav.pcloud.com", "",
+                "ユーザー名はpCloudのメールアドレスです。WebDAVは有料プランのみ利用でき、2段階認証を有効にしていると接続できない場合があります。USリージョンのアカウントは pCloud（US）を選んでください。"
+            ),
+            listOf(
+                "Yandex Disk", "webdav.yandex.ru", "",
+                "パスワードは通常のものではなく、Yandex IDの「アプリパスワード」でWebDAV用に作成したものを使います。WebDAVはYandex 360プランの対象です。"
+            ),
+            listOf(
+                "Nextcloud", "", "remote.php/dav/files/",
+                "ホスト欄に自分のNextcloudサーバー（例: cloud.example.com）を入力し、パスの末尾にユーザー名を追加してください（例: remote.php/dav/files/ユーザー名）。パスワードはアプリパスワードの利用が推奨されています。"
+            ),
+            listOf(
+                "カスタムWebDAV", "", "",
+                "任意のWebDAVサーバーに接続します。ホスト名とパスを入力してください。"
+            )
+        )
+        AlertDialog.Builder(this)
+            .setTitle("WebDAVクラウドを選ぶ")
+            .setItems(presets.map { it[0] }.toTypedArray()) { _, which ->
+                val p = presets[which]
+                val prefill = Conn(
+                    0, "dav", p[0].removeSuffix("（US）").removeSuffix("（EU）"),
+                    p[1], 0, "", "", p[2], true, "cloud"
+                )
+                editConnection(null, prefill, cloudOnly = true, presetNote = p[3])
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
     }
 
     private fun panelSectionTitle(text: String) {
@@ -3661,10 +3719,10 @@ class MainActivity : AppCompatActivity() {
         })
 
         panelSectionTitle("接続先（SMB / FTP / WebDAV）")
-        val conns = ConnStore.load(this).filter { it.type !in CLOUD_TYPES }
+        val conns = ConnStore.load(this).filter { !it.isCloudConn() }
         if (conns.isEmpty()) {
             panelContent.addView(TextView(this).apply {
-                text = "接続先がまだありません。下のボタンから追加してください。Google Drive・Dropbox・OneDriveはホームの「クラウド」から接続できます。WebDAV対応のクラウド（Nextcloudなど）はこちらから追加できます。"
+                text = "接続先がまだありません。下のボタンから追加してください。Google Drive・Dropbox・OneDrive・WebDAV対応クラウド・S3互換ストレージはホームの「クラウド」から接続できます。"
                 textSize = 13f
             })
         }
@@ -3836,9 +3894,11 @@ class MainActivity : AppCompatActivity() {
         handler.post(poll)
     }
 
-    private fun editConnection(existing: Conn?, prefill: Conn? = null, cloudOnly: Boolean = false, initialType: String? = null) {
-        val types = if (cloudOnly) arrayOf("Google Drive", "Dropbox", "OneDrive") else arrayOf("SMB（Windows共有・NAS）", "FTP", "WebDAV（クラウド・NAS）")
-        val typeKeys = if (cloudOnly) arrayOf("drive", "dropbox", "onedrive") else arrayOf("smb", "ftp", "dav")
+    private fun editConnection(existing: Conn?, prefill: Conn? = null, cloudOnly: Boolean = false, initialType: String? = null, presetNote: String? = null) {
+        val types = if (cloudOnly) arrayOf("Google Drive", "Dropbox", "OneDrive", "WebDAV（クラウド）", "S3互換ストレージ")
+            else arrayOf("SMB（Windows共有・NAS）", "FTP", "WebDAV（クラウド・NAS）")
+        val typeKeys = if (cloudOnly) arrayOf("drive", "dropbox", "onedrive", "dav", "s3")
+            else arrayOf("smb", "ftp", "dav")
         var typeIndex = (existing ?: prefill)?.let { typeKeys.indexOf(it.type).coerceAtLeast(0) }
             ?: initialType?.let { typeKeys.indexOf(it).coerceAtLeast(0) } ?: 0
 
@@ -3846,10 +3906,10 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
         }
-        // Google Drive選択時はサーバー用の入力欄を隠すための控え
+        // OAuth系（Drive/Dropbox/OneDrive）選択時はサーバー用の入力欄を隠すための控え
         val serverFieldViews = mutableListOf<View>()
         var updateFieldVisibility: () -> Unit = { }
-        fun field(label: String, value: String, hint: String = "", password: Boolean = false, serverOnly: Boolean = false): EditText {
+        fun field(label: String, value: String, hint: String = "", password: Boolean = false, serverOnly: Boolean = false): Pair<TextView, EditText> {
             val labelView = TextView(this).apply { text = label; textSize = 13f; setPadding(0, dp(8), 0, 0) }
             layout.addView(labelView)
             val et = EditText(this).apply {
@@ -3863,7 +3923,7 @@ class MainActivity : AppCompatActivity() {
                 serverFieldViews.add(labelView)
                 serverFieldViews.add(et)
             }
-            return et
+            return labelView to et
         }
         val typeLabel = TextView(this).apply { text = "種類： ${types[typeIndex]}"; textSize = 14f }
         layout.addView(typeLabel)
@@ -3885,12 +3945,14 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(8), 0, 0)
         }
         layout.addView(driveHint)
-        val nameEt = field("名前", existing?.name ?: prefill?.name ?: "", "例: 自宅NAS")
-        val hostEt = field("ホスト名 / IPアドレス", existing?.host ?: prefill?.host ?: "", "例: 192.168.1.10", serverOnly = true)
-        val portEt = field("ポート（空欄で標準）", (existing?.port ?: prefill?.port)?.takeIf { it > 0 }?.toString() ?: "", "SMB:445 FTP:21 WebDAV:80/443", serverOnly = true)
-        val userEt = field("ユーザー名（空欄でゲスト/匿名）", existing?.user ?: "", serverOnly = true)
-        val passEt = field("パスワード", existing?.pass ?: "", password = true, serverOnly = true)
-        val pathEt = field("共有名 / パス", existing?.path ?: prefill?.path ?: "", "SMBは共有フォルダ名、WebDAVは /dav/files/ のようなパス", serverOnly = true)
+        val (_, nameEt) = field("名前", existing?.name ?: prefill?.name ?: "", "例: 自宅NAS")
+        val (hostLabel, hostEt) = field("ホスト名 / IPアドレス", existing?.host ?: prefill?.host ?: "", "例: 192.168.1.10", serverOnly = true)
+        val (portLabel, portEt) = field("ポート（空欄で標準）", (existing?.port ?: prefill?.port)?.takeIf { it > 0 }?.toString() ?: "", "SMB:445 FTP:21 WebDAV:80/443", serverOnly = true)
+        val (userLabel, userEt) = field("ユーザー名（空欄でゲスト/匿名）", existing?.user ?: prefill?.user ?: "", serverOnly = true)
+        val (passLabel, passEt) = field("パスワード", existing?.pass ?: prefill?.pass ?: "", password = true, serverOnly = true)
+        val (pathLabel, pathEt) = field("共有名 / パス", existing?.path ?: prefill?.path ?: "", "SMBは共有フォルダ名、WebDAVは /dav/files/ のようなパス", serverOnly = true)
+        val regionInitial = (existing ?: prefill)?.takeIf { it.type == "s3" }?.extra ?: ""
+        val (regionLabel, regionEt) = field("リージョン", regionInitial, "例: us-west-004 / auto（R2）", serverOnly = true)
         val tlsCheck = CheckBox(this).apply {
             text = "HTTPSを使う（WebDAV）"
             isChecked = existing?.useTls ?: prefill?.useTls ?: false
@@ -3898,15 +3960,54 @@ class MainActivity : AppCompatActivity() {
         layout.addView(tlsCheck)
         serverFieldViews.add(tlsCheck)
         updateFieldVisibility = {
-            val isCloud = typeKeys[typeIndex] in CLOUD_TYPES
-            serverFieldViews.forEach { it.visibility = if (isCloud) View.GONE else View.VISIBLE }
-            driveHint.visibility = if (isCloud) View.VISIBLE else View.GONE
-            driveHint.text = when (typeKeys[typeIndex]) {
+            val type = typeKeys[typeIndex]
+            val isOAuth = type in CLOUD_TYPES
+            serverFieldViews.forEach { it.visibility = if (isOAuth) View.GONE else View.VISIBLE }
+            // ポートはS3では使わない（エンドポイントURLに含める）。リージョンはS3のみ。
+            // HTTPSチェックはWebDAVのみ。
+            val portVisibility = if (!isOAuth && type != "s3") View.VISIBLE else View.GONE
+            portLabel.visibility = portVisibility
+            portEt.visibility = portVisibility
+            val regionVisibility = if (type == "s3") View.VISIBLE else View.GONE
+            regionLabel.visibility = regionVisibility
+            regionEt.visibility = regionVisibility
+            tlsCheck.visibility = if (type == "dav") View.VISIBLE else View.GONE
+            when (type) {
+                "s3" -> {
+                    hostLabel.text = "エンドポイントURL"
+                    hostEt.hint = "例: https://s3.us-west-004.backblazeb2.com"
+                    userLabel.text = "アクセスキーID"
+                    passLabel.text = "シークレットアクセスキー"
+                    pathLabel.text = "バケット名"
+                    pathEt.hint = "例: my-bucket"
+                }
+                "dav" -> {
+                    hostLabel.text = if (cloudOnly) "サーバー（ホスト名）" else "ホスト名 / IPアドレス"
+                    hostEt.hint = "例: app.koofr.net"
+                    userLabel.text = "ユーザー名 / ID"
+                    passLabel.text = "パスワード（アプリ専用パスワードの場合があります）"
+                    pathLabel.text = "パス"
+                    pathEt.hint = "例: dav/Koofr"
+                }
+                else -> {
+                    hostLabel.text = "ホスト名 / IPアドレス"
+                    hostEt.hint = "例: 192.168.1.10"
+                    userLabel.text = "ユーザー名（空欄でゲスト/匿名）"
+                    passLabel.text = "パスワード"
+                    pathLabel.text = "共有名 / パス"
+                    pathEt.hint = "SMBは共有フォルダ名、WebDAVは /dav/files/ のようなパス"
+                }
+            }
+            driveHint.text = when (type) {
                 "dropbox" -> "Dropboxはホスト名などの入力は不要です。保存した後、接続をタップするとブラウザでDropboxの認可画面が出ます。"
                 "onedrive" -> "OneDriveはホスト名などの入力は不要です。保存した後、接続をタップするとブラウザでMicrosoftアカウントの認可画面が出ます。"
-                else -> "Google Driveはホスト名などの入力は不要です。保存した後、接続をタップするとGoogleアカウントの認可画面が出ます。"
+                "drive" -> "Google Driveはホスト名などの入力は不要です。保存した後、接続をタップするとGoogleアカウントの認可画面が出ます。"
+                "s3" -> "Backblaze B2 / Wasabi / Cloudflare R2 / MinIOなどのS3互換ストレージに接続します。エンドポイント例: B2は https://s3.us-west-004.backblazeb2.com（リージョン us-west-004）、Wasabiは https://s3.ap-northeast-1.wasabisys.com（リージョン ap-northeast-1）、R2は https://アカウントID.r2.cloudflarestorage.com（リージョン auto）。バケットは先に各サービス側で作成してください。シークレットアクセスキーは端末内にのみ保存されます。"
+                "dav" -> presetNote ?: if (cloudOnly) "WebDAV対応のクラウドストレージに接続します。サービスによってはアプリ専用パスワードが必要です。" else ""
+                else -> presetNote ?: ""
             }
-            if (!isCloud && hostEt.text.toString() in CLOUD_TYPES) hostEt.setText("")
+            driveHint.visibility = if (driveHint.text.isEmpty()) View.GONE else View.VISIBLE
+            if (!isOAuth && hostEt.text.toString() in CLOUD_TYPES) hostEt.setText("")
         }
         updateFieldVisibility()
 
@@ -3914,29 +4015,43 @@ class MainActivity : AppCompatActivity() {
             .setTitle(if (existing == null) "接続を追加" else "接続を編集")
             .setView(ScrollView(this).apply { addView(layout) })
             .setPositiveButton("保存") { _, _ ->
-                val isCloud = typeKeys[typeIndex] in CLOUD_TYPES
+                val type = typeKeys[typeIndex]
+                val isOAuth = type in CLOUD_TYPES
                 val host = hostEt.text.toString().trim()
-                if (host.isEmpty() && !isCloud) {
-                    toast("ホスト名を入力してください")
+                if (host.isEmpty() && !isOAuth) {
+                    toast(if (type == "s3") "エンドポイントURLを入力してください" else "ホスト名を入力してください")
                     return@setPositiveButton
+                }
+                val path = pathEt.text.toString().trim().trim('/')
+                if (type == "s3" && path.isEmpty()) {
+                    toast("バケット名を入力してください")
+                    return@setPositiveButton
+                }
+                val extra = when {
+                    type == "s3" -> regionEt.text.toString().trim().ifEmpty { "us-east-1" }
+                    type == "dav" && cloudOnly -> "cloud"
+                    type == "dav" -> existing?.extra ?: prefill?.extra ?: ""
+                    else -> ""
                 }
                 val conn = Conn(
                     id = existing?.id ?: System.currentTimeMillis(),
-                    type = typeKeys[typeIndex],
+                    type = type,
                     name = nameEt.text.toString().trim().ifEmpty {
-                        when (typeKeys[typeIndex]) {
+                        when (type) {
                             "drive" -> "Google Drive"
                             "dropbox" -> "Dropbox"
                             "onedrive" -> "OneDrive"
+                            "s3" -> "S3互換ストレージ"
                             else -> host
                         }
                     },
-                    host = if (isCloud) typeKeys[typeIndex] else host,
-                    port = portEt.text.toString().trim().toIntOrNull() ?: 0,
+                    host = if (isOAuth) type else if (type == "s3") host.trimEnd('/') else host,
+                    port = if (type == "s3") 0 else portEt.text.toString().trim().toIntOrNull() ?: 0,
                     user = userEt.text.toString().trim(),
                     pass = passEt.text.toString(),
-                    path = pathEt.text.toString().trim().trim('/'),
-                    useTls = tlsCheck.isChecked
+                    path = path,
+                    useTls = if (type == "dav") tlsCheck.isChecked else false,
+                    extra = extra
                 )
                 val list = ConnStore.load(this)
                 list.removeAll { it.id == conn.id }
@@ -4881,7 +4996,7 @@ class MainActivity : AppCompatActivity() {
                     remotePath = parentRemote(remotePath)
                     loadRemote()
                 } else {
-                    val wasCloud = remoteConn?.type in CLOUD_TYPES
+                    val wasCloud = remoteConn?.isCloudConn() == true
                     closeRemote()
                     if (wasCloud) showCloud() else showNetwork()
                 }
