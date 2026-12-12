@@ -40,7 +40,10 @@ data class Conn(
     // 追加情報。dav: "cloud" ならクラウド画面の接続（空ならネットワーク画面）。
     // s3: リージョン（host=エンドポイントURL, path=バケット名,
     //     user=アクセスキーID, pass=シークレットアクセスキー）。
-    val extra: String = ""
+    val extra: String = "",
+    // ダウンロード保存先フォルダ（端末内の絶対パス）。空なら従来通り
+    // 最後に開いていたローカルフォルダに保存する。
+    val dlDir: String = ""
 ) {
     fun typeLabel(): String = when (type) {
         "smb" -> "SMB"
@@ -76,7 +79,8 @@ object ConnStore {
                         port = p[4].toIntOrNull() ?: 0,
                         user = p[5], pass = p[6], path = p[7],
                         useTls = p[8] == "1",
-                        extra = if (p.size >= 10) p[9] else ""
+                        extra = if (p.size >= 10) p[9] else "",
+                        dlDir = if (p.size >= 11) p[10] else ""
                     )
                 )
             }
@@ -89,7 +93,7 @@ object ConnStore {
             listOf(
                 c.id.toString(), c.type, c.name.replace("\t", " "), c.host,
                 c.port.toString(), c.user, c.pass, c.path, if (c.useTls) "1" else "0",
-                c.extra.replace("\t", " ")
+                c.extra.replace("\t", " "), c.dlDir.replace("\t", " ")
             ).joinToString("\t")
         }
         sp(ctx).edit().putString("connections", raw).apply()

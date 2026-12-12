@@ -3959,6 +3959,27 @@ class MainActivity : AppCompatActivity() {
         }
         layout.addView(tlsCheck)
         serverFieldViews.add(tlsCheck)
+        // ダウンロード保存先は全接続タイプ共通（OAuth系でも表示する）
+        val (_, dlDirEt) = field(
+            "ダウンロード保存先（空欄で最後に開いたフォルダ）",
+            existing?.dlDir ?: prefill?.dlDir ?: "",
+            "例: /storage/emulated/0/Download/Dropbox"
+        )
+        layout.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(Button(this@MainActivity).apply {
+                text = "フォルダを選ぶ"
+                setOnClickListener {
+                    val start = File(dlDirEt.text.toString().trim()).takeIf { it.isDirectory }
+                        ?: localStartDir()
+                    pickFolder(start) { picked -> dlDirEt.setText(picked.absolutePath) }
+                }
+            })
+            addView(Button(this@MainActivity).apply {
+                text = "空欄に戻す"
+                setOnClickListener { dlDirEt.setText("") }
+            })
+        })
         updateFieldVisibility = {
             val type = typeKeys[typeIndex]
             val isOAuth = type in CLOUD_TYPES
@@ -4051,7 +4072,8 @@ class MainActivity : AppCompatActivity() {
                     pass = passEt.text.toString(),
                     path = path,
                     useTls = if (type == "dav") tlsCheck.isChecked else false,
-                    extra = extra
+                    extra = extra,
+                    dlDir = dlDirEt.text.toString().trim()
                 )
                 val list = ConnStore.load(this)
                 list.removeAll { it.id == conn.id }
@@ -4328,8 +4350,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun downloadRemote(entry: RemoteEntry) {
         val client = remoteClient ?: return
-        // 保存先は最後に開いていたローカルフォルダ（ネットワークタブ表示中でもそこへ保存する）
-        val destDir = localStartDir()
+        // 保存先は接続ごとに設定されたフォルダ。未設定なら最後に開いていた
+        // ローカルフォルダ（ネットワークタブ表示中でもそこへ保存する）。
+        // 設定先が作れない・書き込めない場合は従来の保存先にフォールバックする。
+        var destDir = localStartDir()
+        var dlDirFallback = false
+        val configuredDlDir = remoteConn?.dlDir?.trim().orEmpty()
+        if (configuredDlDir.isNotEmpty()) {
+            val dir = File(configuredDlDir)
+            if ((dir.isDirectory || dir.mkdirs()) && dir.canWrite()) {
+                destDir = dir
+            } else {
+                dlDirFallback = true
+            }
+        }
         val dest = Util.uniqueName(destDir, entry.name)
         val (dialog, update) = showProgress("ダウンロード中")
         workPool.execute {
@@ -4340,7 +4374,11 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     dialog.dismiss()
                     if (ok) {
-                        toastLong("${destDir.name} に保存しました： ${dest.name}")
+                        if (dlDirFallback) {
+                            toastLong("設定した保存先を使えないため、${destDir.name} に保存しました： ${dest.name}")
+                        } else {
+                            toastLong("${destDir.name} に保存しました： ${dest.name}")
+                        }
                         prefs.pushRecentFile(dest.absolutePath)
                     } else {
                         dest.delete()
@@ -4464,6 +4502,33 @@ class MainActivity : AppCompatActivity() {
                 val picked = children[idx]
                 if (picked.isDirectory) pickLocalFile(picked, onPick) else onPick(picked)
             }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    // フォルダだけを辿って選ぶ簡易ダイアログ（ダウンロード保存先の選択用）。
+    // 「このフォルダにする」で確定し、フォルダ名タップで中へ入る。
+    private fun pickFolder(dir: File, onPick: (File) -> Unit) {
+        val children = (dir.listFiles()?.toList() ?: emptyList())
+            .filter { it.isDirectory && (prefs.showHidden || !it.name.startsWith(".")) }
+            .sortedBy { it.name.lowercase() }
+        val labels = mutableListOf<String>()
+        if (dir.parentFile != null) labels.add("⬆ 上のフォルダ")
+        children.forEach { labels.add("📁 ${it.name}") }
+        AlertDialog.Builder(this)
+            .setTitle(dir.absolutePath)
+            .setItems(labels.toTypedArray()) { _, which ->
+                var idx = which
+                if (dir.parentFile != null) {
+                    if (which == 0) {
+                        pickFolder(dir.parentFile!!, onPick)
+                        return@setItems
+                    }
+                    idx = which - 1
+                }
+                pickFolder(children[idx], onPick)
+            }
+            .setPositiveButton("このフォルダにする") { _, _ -> onPick(dir) }
             .setNegativeButton("キャンセル", null)
             .show()
     }
@@ -4597,17 +4662,22 @@ class MainActivity : AppCompatActivity() {
                 val client = createRemoteClient(conn)
                 val entries = client.list("")
                 val list = ConnStore.load(this)
+                // 既存の同じ接続があればダウンロード保存先を引き継ぐ
+                val keptDlDir = list.firstOrNull {
+                    it.type == "smb" && it.host == ip && it.path == share
+                }?.dlDir ?: ""
+                val savedConn = if (keptDlDir.isEmpty()) conn else conn.copy(dlDir = keptDlDir)
                 list.removeAll { it.type == "smb" && it.host == ip && it.path == share }
-                list.add(conn)
+                list.add(savedConn)
                 ConnStore.save(this, list)
                 runOnUiThread {
                     dialog.dismiss()
                     remoteClient = client
-                    remoteConn = conn
+                    remoteConn = savedConn
                     remotePath = ""
                     remoteEntries = entries
                     panelKind = "remote"
-                    showPanel(conn.name)
+                    showPanel(savedConn.name)
                     renderRemote()
                 }
             } catch (e: Exception) {
@@ -4673,8 +4743,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun saveAndConnectSmb(ip: String, share: String, user: String, pass: String) {
-        val conn = Conn(System.currentTimeMillis(), "smb", "$ip/$share", ip, 445, user, pass, share, false)
         val list = ConnStore.load(this)
+        // 既存の同じ接続があればダウンロード保存先を引き継ぐ
+        val keptDlDir = list.firstOrNull {
+            it.type == "smb" && it.host == ip && it.path == share
+        }?.dlDir ?: ""
+        val conn = Conn(
+            System.currentTimeMillis(), "smb", "$ip/$share", ip, 445, user, pass, share, false,
+            dlDir = keptDlDir
+        )
         list.removeAll { it.type == "smb" && it.host == ip && it.path == share }
         list.add(conn)
         ConnStore.save(this, list)
