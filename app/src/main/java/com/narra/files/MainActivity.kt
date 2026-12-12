@@ -4529,6 +4529,29 @@ class MainActivity : AppCompatActivity() {
                 pickFolder(children[idx], onPick)
             }
             .setPositiveButton("このフォルダにする") { _, _ -> onPick(dir) }
+            .setNeutralButton("新規フォルダ") { _, _ ->
+                val input = EditText(this).apply { hint = "フォルダ名" }
+                AlertDialog.Builder(this)
+                    .setTitle("新しいフォルダを作成")
+                    .setView(input)
+                    .setPositiveButton("作成") { _, _ ->
+                        val name = input.text.toString().trim()
+                        if (name.isEmpty() || name.contains("/") || name.contains("\\")) {
+                            toast("フォルダ名を入力してください")
+                            pickFolder(dir, onPick)
+                        } else {
+                            val created = File(dir, name)
+                            if (created.isDirectory || created.mkdirs()) {
+                                pickFolder(created, onPick)
+                            } else {
+                                toastLong("フォルダを作成できませんでした")
+                                pickFolder(dir, onPick)
+                            }
+                        }
+                    }
+                    .setNegativeButton("キャンセル") { _, _ -> pickFolder(dir, onPick) }
+                    .show()
+            }
             .setNegativeButton("キャンセル", null)
             .show()
     }
