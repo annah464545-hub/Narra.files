@@ -42,6 +42,8 @@ data class Conn(
         "smb" -> "SMB"
         "ftp" -> "FTP"
         "drive" -> "Google Drive"
+        "dropbox" -> "Dropbox"
+        "onedrive" -> "OneDrive"
         else -> "WebDAV"
     }
 }
@@ -534,6 +536,8 @@ fun createRemoteClient(conn: Conn): RemoteClient = when (conn.type) {
     }
     "ftp" -> FtpRemoteClient(conn)
     "drive" -> DriveRemoteClient()
+    "dropbox" -> DropboxRemoteClient(conn.id)
+    "onedrive" -> OneDriveRemoteClient(conn.id)
     else -> DavRemoteClient(conn)
 }
 

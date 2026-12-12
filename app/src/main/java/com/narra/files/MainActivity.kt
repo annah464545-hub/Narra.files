@@ -76,6 +76,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val NETWORK_TAB = "@network"
         private const val CLOUD_TAB = "@cloud"
+        private val CLOUD_TYPES = setOf("drive", "dropbox", "onedrive")
 
         // アプリ全体の前面/背面を数える監視（ビューアやエディタを開いても自動待機を止めないため）。
         // MainActivity単体のonStopで止めると、画像ビューア等を開いただけで受信待機が落ちていた。
@@ -231,6 +232,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         registerLifecycleWatcher(this)
         prefs = Prefs(this)
+        CloudSession.appContext = applicationContext
         applyTheme()
         super.onCreate(savedInstanceState)
         buildUi()
@@ -261,13 +263,14 @@ class MainActivity : AppCompatActivity() {
                 "recents" -> openSpecialTab("@recents")
                 "sns" -> openSpecialTab("@sns")
                 "cloud" -> openSpecialTab(CLOUD_TAB)
-                "remote" -> if (savedInstanceState?.getString("remoteType") == "drive") openSpecialTab(CLOUD_TAB) else openNetworkTab()
+                "remote" -> if (savedInstanceState?.getString("remoteType") in CLOUD_TYPES) openSpecialTab(CLOUD_TAB) else openNetworkTab()
                 "network", "lan" -> openNetworkTab()
                 else -> showHome()
             }
             "TRASH" -> openSpecialTab("@trash")
             else -> restoreActiveTab()
         }
+        handleOAuthIntent(intent)
     }
 
     private fun startAutoReceive() {
@@ -349,6 +352,7 @@ class MainActivity : AppCompatActivity() {
             showServerQr()
         }
         handleOpenDirExtra(intent)
+        handleOAuthIntent(intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -721,7 +725,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (path == CLOUD_TAB) {
-            if (remoteClient != null && remoteConn?.type == "drive") {
+            if (remoteClient != null && remoteConn?.type in CLOUD_TYPES) {
                 panelKind = "remote"
                 showPanel(remoteConn?.name ?: "クラウド")
                 renderRemote()
@@ -731,7 +735,7 @@ class MainActivity : AppCompatActivity() {
         if (path == NETWORK_TAB) {
             // ネットワークタブに戻ったときは、離れる前の状態（リモート閲覧中／LAN検索結果）を復元する
             when {
-                remoteClient != null && remoteConn?.type != "drive" -> {
+                remoteClient != null && remoteConn?.type !in CLOUD_TYPES -> {
                     panelKind = "remote"
                     showPanel(remoteConn?.name ?: "ネットワーク")
                     renderRemote()
@@ -889,10 +893,10 @@ class MainActivity : AppCompatActivity() {
             val showing = when {
                 path == NETWORK_TAB -> screen == Screen.PANEL &&
                     (panelKind == "network" || panelKind == "lan" ||
-                        (panelKind == "remote" && remoteConn?.type != "drive"))
+                        (panelKind == "remote" && remoteConn?.type !in CLOUD_TYPES))
                 path == CLOUD_TAB -> screen == Screen.PANEL &&
                     (panelKind == "cloud" ||
-                        (panelKind == "remote" && remoteConn?.type == "drive"))
+                        (panelKind == "remote" && remoteConn?.type in CLOUD_TYPES))
                 isSpecialTab(path) -> isTabTopScreen(path)
                 path == null -> screen == Screen.HOME
                 else -> screen == Screen.BROWSE && currentDir?.absolutePath == path
@@ -919,15 +923,15 @@ class MainActivity : AppCompatActivity() {
         // SNSタブを閉じたら、開いていたSNSの表示もリセットする（次に開くときは一覧から）
         if (tabs[index] == "@sns" || tabs[index]?.startsWith("@sns:") == true) setSnsDetail(null)
         // ネットワークタブを閉じたら、接続中のリモートも切断する
-        if (tabs[index] == CLOUD_TAB && remoteConn?.type == "drive") {
+        if (tabs[index] == CLOUD_TAB && remoteConn?.type in CLOUD_TYPES) {
             closeRemote()
             if (panelKind == "remote") panelKind = "cloud"
         }
         if (tabs[index] == NETWORK_TAB) {
-            if (remoteConn?.type != "drive") closeRemote()
+            if (remoteConn?.type !in CLOUD_TYPES) closeRemote()
             lanFound = emptyList()
             lanScanned = false
-            if ((panelKind == "remote" && remoteConn?.type != "drive") || panelKind == "lan") panelKind = "network"
+            if ((panelKind == "remote" && remoteConn?.type !in CLOUD_TYPES) || panelKind == "lan") panelKind = "network"
         }
         tabs.removeAt(index)
         // 閉じたタブより後ろのタブは番号が1つずれるので、アクティブも合わせてずらす
@@ -3446,13 +3450,13 @@ class MainActivity : AppCompatActivity() {
         panelContent.removeAllViews()
         panelSectionTitle("クラウドストレージ")
         panelContent.addView(TextView(this).apply {
-            text = "Google Driveなどのクラウドストレージに接続します。接続をタップするとGoogleアカウントの認可画面が出て、ファイルの一覧・ダウンロード・アップロードができます。"
+            text = "Google Drive、Dropbox、OneDriveなどのクラウドストレージに接続します。接続をタップすると各サービスのアカウント認可画面が出て、ファイルの一覧・ダウンロード・アップロードができます。"
             textSize = 13f
         })
-        val conns = ConnStore.load(this).filter { it.type == "drive" }
+        val conns = ConnStore.load(this).filter { it.type in CLOUD_TYPES }
         if (conns.isEmpty()) {
             panelContent.addView(TextView(this).apply {
-                text = "接続先がまだありません。下のボタンからGoogle Driveを追加してください。"
+                text = "接続先がまだありません。下のボタンからクラウドストレージを追加してください。"
                 textSize = 13f
                 setPadding(0, dp(8), 0, 0)
             })
@@ -3475,6 +3479,7 @@ class MainActivity : AppCompatActivity() {
                                     val list = ConnStore.load(this@MainActivity)
                                     list.removeAll { it.id == conn.id }
                                     ConnStore.save(this@MainActivity, list)
+                                    CloudTokenStore.clear(this@MainActivity, conn.type, conn.id)
                                     renderCloud()
                                 }
                             }
@@ -3497,7 +3502,11 @@ class MainActivity : AppCompatActivity() {
             }
             texts.addView(TextView(this).apply { text = conn.name; textSize = 15f; maxLines = 1 })
             texts.addView(TextView(this).apply {
-                text = "Google Drive  ·  Googleアカウントで接続"
+                text = when (conn.type) {
+                    "dropbox" -> "Dropbox  ·  Dropboxアカウントで接続"
+                    "onedrive" -> "OneDrive  ·  Microsoftアカウントで接続"
+                    else -> "Google Drive  ·  Googleアカウントで接続"
+                }
                 textSize = 12f
                 maxLines = 1
             })
@@ -3506,7 +3515,15 @@ class MainActivity : AppCompatActivity() {
         }
         panelContent.addView(Button(this).apply {
             text = "Google Driveを追加"
-            setOnClickListener { editConnection(null, cloudOnly = true) }
+            setOnClickListener { editConnection(null, cloudOnly = true, initialType = "drive") }
+        })
+        panelContent.addView(Button(this).apply {
+            text = "Dropboxを追加"
+            setOnClickListener { editConnection(null, cloudOnly = true, initialType = "dropbox") }
+        })
+        panelContent.addView(Button(this).apply {
+            text = "OneDriveを追加"
+            setOnClickListener { editConnection(null, cloudOnly = true, initialType = "onedrive") }
         })
     }
 
@@ -3644,10 +3661,10 @@ class MainActivity : AppCompatActivity() {
         })
 
         panelSectionTitle("接続先（SMB / FTP / WebDAV）")
-        val conns = ConnStore.load(this).filter { it.type != "drive" }
+        val conns = ConnStore.load(this).filter { it.type !in CLOUD_TYPES }
         if (conns.isEmpty()) {
             panelContent.addView(TextView(this).apply {
-                text = "接続先がまだありません。下のボタンから追加してください。Google Driveはホームの「クラウド」から接続できます。WebDAV対応のクラウド（Nextcloudなど）はこちらから追加できます。"
+                text = "接続先がまだありません。下のボタンから追加してください。Google Drive・Dropbox・OneDriveはホームの「クラウド」から接続できます。WebDAV対応のクラウド（Nextcloudなど）はこちらから追加できます。"
                 textSize = 13f
             })
         }
@@ -3691,7 +3708,7 @@ class MainActivity : AppCompatActivity() {
             }
             texts.addView(TextView(this).apply { text = conn.name; textSize = 15f; maxLines = 1 })
             texts.addView(TextView(this).apply {
-                text = if (conn.type == "drive") "Google Drive  ·  Googleアカウントで接続" else "${conn.typeLabel()}  ·  ${conn.host}${if (conn.path.isNotEmpty()) "  ·  ${conn.path}" else ""}"
+                text = "${conn.typeLabel()}  ·  ${conn.host}${if (conn.path.isNotEmpty()) "  ·  ${conn.path}" else ""}"
                 textSize = 12f
                 maxLines = 1
             })
@@ -3819,10 +3836,11 @@ class MainActivity : AppCompatActivity() {
         handler.post(poll)
     }
 
-    private fun editConnection(existing: Conn?, prefill: Conn? = null, cloudOnly: Boolean = false) {
-        val types = if (cloudOnly) arrayOf("Google Drive") else arrayOf("SMB（Windows共有・NAS）", "FTP", "WebDAV（クラウド・NAS）")
-        val typeKeys = if (cloudOnly) arrayOf("drive") else arrayOf("smb", "ftp", "dav")
-        var typeIndex = (existing ?: prefill)?.let { typeKeys.indexOf(it.type).coerceAtLeast(0) } ?: 0
+    private fun editConnection(existing: Conn?, prefill: Conn? = null, cloudOnly: Boolean = false, initialType: String? = null) {
+        val types = if (cloudOnly) arrayOf("Google Drive", "Dropbox", "OneDrive") else arrayOf("SMB（Windows共有・NAS）", "FTP", "WebDAV（クラウド・NAS）")
+        val typeKeys = if (cloudOnly) arrayOf("drive", "dropbox", "onedrive") else arrayOf("smb", "ftp", "dav")
+        var typeIndex = (existing ?: prefill)?.let { typeKeys.indexOf(it.type).coerceAtLeast(0) }
+            ?: initialType?.let { typeKeys.indexOf(it).coerceAtLeast(0) } ?: 0
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3863,7 +3881,6 @@ class MainActivity : AppCompatActivity() {
             }
         })
         val driveHint = TextView(this).apply {
-            text = "Google Driveはホスト名などの入力は不要です。保存した後、接続をタップするとGoogleアカウントの認可画面が出ます。"
             textSize = 13f
             setPadding(0, dp(8), 0, 0)
         }
@@ -3881,10 +3898,15 @@ class MainActivity : AppCompatActivity() {
         layout.addView(tlsCheck)
         serverFieldViews.add(tlsCheck)
         updateFieldVisibility = {
-            val isDrive = typeKeys[typeIndex] == "drive"
-            serverFieldViews.forEach { it.visibility = if (isDrive) View.GONE else View.VISIBLE }
-            driveHint.visibility = if (isDrive) View.VISIBLE else View.GONE
-            if (!isDrive && hostEt.text.toString() == "drive") hostEt.setText("")
+            val isCloud = typeKeys[typeIndex] in CLOUD_TYPES
+            serverFieldViews.forEach { it.visibility = if (isCloud) View.GONE else View.VISIBLE }
+            driveHint.visibility = if (isCloud) View.VISIBLE else View.GONE
+            driveHint.text = when (typeKeys[typeIndex]) {
+                "dropbox" -> "Dropboxはホスト名などの入力は不要です。保存した後、接続をタップするとブラウザでDropboxの認可画面が出ます。"
+                "onedrive" -> "OneDriveはホスト名などの入力は不要です。保存した後、接続をタップするとブラウザでMicrosoftアカウントの認可画面が出ます。"
+                else -> "Google Driveはホスト名などの入力は不要です。保存した後、接続をタップするとGoogleアカウントの認可画面が出ます。"
+            }
+            if (!isCloud && hostEt.text.toString() in CLOUD_TYPES) hostEt.setText("")
         }
         updateFieldVisibility()
 
@@ -3892,17 +3914,24 @@ class MainActivity : AppCompatActivity() {
             .setTitle(if (existing == null) "接続を追加" else "接続を編集")
             .setView(ScrollView(this).apply { addView(layout) })
             .setPositiveButton("保存") { _, _ ->
-                val isDrive = typeKeys[typeIndex] == "drive"
+                val isCloud = typeKeys[typeIndex] in CLOUD_TYPES
                 val host = hostEt.text.toString().trim()
-                if (host.isEmpty() && !isDrive) {
+                if (host.isEmpty() && !isCloud) {
                     toast("ホスト名を入力してください")
                     return@setPositiveButton
                 }
                 val conn = Conn(
                     id = existing?.id ?: System.currentTimeMillis(),
                     type = typeKeys[typeIndex],
-                    name = nameEt.text.toString().trim().ifEmpty { if (isDrive) "Google Drive" else host },
-                    host = if (isDrive) "drive" else host,
+                    name = nameEt.text.toString().trim().ifEmpty {
+                        when (typeKeys[typeIndex]) {
+                            "drive" -> "Google Drive"
+                            "dropbox" -> "Dropbox"
+                            "onedrive" -> "OneDrive"
+                            else -> host
+                        }
+                    },
+                    host = if (isCloud) typeKeys[typeIndex] else host,
                     port = portEt.text.toString().trim().toIntOrNull() ?: 0,
                     user = userEt.text.toString().trim(),
                     pass = passEt.text.toString(),
@@ -3925,7 +3954,84 @@ class MainActivity : AppCompatActivity() {
             authorizeDrive { doConnectRemote(conn) }
             return
         }
+        if (conn.type == "dropbox" || conn.type == "onedrive") {
+            CloudSession.appContext = applicationContext
+            if (CloudTokenStore.load(this, conn.type, conn.id) != null) {
+                doConnectRemote(conn)
+            } else {
+                startCloudOAuth(conn)
+            }
+            return
+        }
         doConnectRemote(conn)
+    }
+
+    private fun startCloudOAuth(conn: Conn) {
+        val registered = when (conn.type) {
+            "dropbox" -> DropboxAuth.APP_KEY.isNotEmpty()
+            "onedrive" -> OneDriveAuth.CLIENT_ID.isNotEmpty()
+            else -> false
+        }
+        if (!registered) {
+            toastLong("このクラウドサービスの登録がまだ完了していません")
+            return
+        }
+        val verifier = Pkce.newVerifier()
+        val state = Pkce.newState()
+        CloudTokenStore.savePending(this, conn.type, conn.id, state, verifier)
+        val url = when (conn.type) {
+            "dropbox" -> DropboxAuth.authorizeUrl(state, verifier)
+            else -> OneDriveAuth.authorizeUrl(state, verifier)
+        }
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            CloudTokenStore.clearPending(this)
+            toastLong("認可画面を開けませんでした： ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun handleOAuthIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme != "narrafiles" || data.host != "oauth") return
+        val provider = data.pathSegments.firstOrNull() ?: return
+        if (provider != "dropbox" && provider != "onedrive") return
+        val pending = CloudTokenStore.loadPending(this)
+        CloudTokenStore.clearPending(this)
+        val error = data.getQueryParameter("error")
+        if (error != null) {
+            toastLong("認可が完了しませんでした（$error）")
+            return
+        }
+        val code = data.getQueryParameter("code")
+        val state = data.getQueryParameter("state")
+        if (code.isNullOrEmpty() || pending == null || pending.provider != provider || pending.state != state) {
+            toastLong("認可の確認に失敗しました。もう一度接続をタップしてください")
+            return
+        }
+        CloudSession.appContext = applicationContext
+        workPool.execute {
+            try {
+                val tokens = when (provider) {
+                    "dropbox" -> DropboxAuth.exchangeCode(code, pending.verifier)
+                    else -> OneDriveAuth.exchangeCode(code, pending.verifier)
+                }
+                CloudTokenStore.save(this, provider, pending.connId, tokens)
+                val conn = ConnStore.load(this).firstOrNull { it.id == pending.connId && it.type == provider }
+                runOnUiThread {
+                    if (conn != null) {
+                        openSpecialTab(CLOUD_TAB)
+                        doConnectRemote(conn)
+                    } else {
+                        toastLong("接続先が見つかりませんでした。クラウド画面から選び直してください")
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    toastLong("認可に失敗しました： ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
     }
 
     private fun authorizeDrive(onToken: (String) -> Unit) {
@@ -4775,9 +4881,9 @@ class MainActivity : AppCompatActivity() {
                     remotePath = parentRemote(remotePath)
                     loadRemote()
                 } else {
-                    val wasDrive = remoteConn?.type == "drive"
+                    val wasCloud = remoteConn?.type in CLOUD_TYPES
                     closeRemote()
-                    if (wasDrive) showCloud() else showNetwork()
+                    if (wasCloud) showCloud() else showNetwork()
                 }
             }
             // 一覧系の画面から戻るときは、ホームで上書きせずアクティブなタブの場所に戻る
