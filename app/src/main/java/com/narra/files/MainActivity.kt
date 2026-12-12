@@ -3961,7 +3961,7 @@ class MainActivity : AppCompatActivity() {
         serverFieldViews.add(tlsCheck)
         // ダウンロード保存先は全接続タイプ共通（OAuth系でも表示する）
         val (_, dlDirEt) = field(
-            "ダウンロード保存先（空欄で最後に開いたフォルダ）",
+            "ダウンロード保存先（空欄でダウンロードフォルダ）",
             existing?.dlDir ?: prefill?.dlDir ?: "",
             "例: /storage/emulated/0/Download/Dropbox"
         )
@@ -4353,7 +4353,7 @@ class MainActivity : AppCompatActivity() {
         // 保存先は接続ごとに設定されたフォルダ。未設定なら最後に開いていた
         // ローカルフォルダ（ネットワークタブ表示中でもそこへ保存する）。
         // 設定先が作れない・書き込めない場合は従来の保存先にフォールバックする。
-        var destDir = localStartDir()
+        var destDir = File(Environment.getExternalStorageDirectory(), "Download")
         var dlDirFallback = false
         val configuredDlDir = remoteConn?.dlDir?.trim().orEmpty()
         if (configuredDlDir.isNotEmpty()) {
